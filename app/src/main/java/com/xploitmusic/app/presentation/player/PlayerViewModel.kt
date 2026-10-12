@@ -55,7 +55,8 @@ class PlayerViewModel @Inject constructor(
     private val songDao: SongDao,
     private val queueManager: QueueManager,
     private val offlineManager: OfflineManager,
-    private val analyticsLogger: XploitAnalyticsLogger
+    private val analyticsLogger: XploitAnalyticsLogger,
+    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
 ) : ViewModel(), SkipHandler.Delegate {
 
     // ── Step 1: Explicit Playback State Machine ──
@@ -100,6 +101,9 @@ class PlayerViewModel @Inject constructor(
     // Error message
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage = _errorMessage.asStateFlow()
+
+    private var lastRetriedSongId: String? = null
+    private var currentSongRetryCount = 0
 
     // Track the pre-fetched next song so we can update _currentSong on transition
     private var _prefetchedNextSong: Song? = null
@@ -244,11 +248,36 @@ class PlayerViewModel @Inject constructor(
             playerRepository.playerError.collect { errorMsg ->
                 if (errorMsg != null) {
                     Log.e(TAG, "PlayerVM: Player error received: $errorMsg")
-                    // Friendly message for bot/sign-in/403 errors
-                    val friendlyMsg = makeFriendlyError(errorMsg)
-                    _errorMessage.value = friendlyMsg
-                    _playbackState.value = PlaybackState.Error(friendlyMsg)
-                    triggerAutoSkip()
+                    val currentSong = _currentSong.value
+                    if (currentSong != null && currentSongRetryCount < 2 && (errorMsg.contains("IO_BAD_HTTP_STATUS") || errorMsg.contains("Source error") || errorMsg.contains("HTTP"))) {
+                        currentSongRetryCount++
+                        Log.w(TAG, "PlayerVM: 🔄 Stream expired or HTTP error for '${currentSong.title}'. Retrying fetch (attempt $currentSongRetryCount)...")
+                        playbackLogManager.log("PLAYBACK", "WARN", "Retrying stream fetch for song '${currentSong.title}' (${currentSong.id}) due to error: $errorMsg (attempt $currentSongRetryCount)")
+                        
+                        viewModelScope.launch {
+                            when (val result = getAudioStreamUseCase(currentSong.id)) {
+                                is Resource.Success -> {
+                                    val streamUrl = result.data
+                                    if (!streamUrl.isNullOrBlank()) {
+                                        val updatedSong = currentSong.copy(streamUrl = streamUrl)
+                                        val gen = ++_playGeneration
+                                        playInternal(updatedSong, gen)
+                                    } else {
+                                        triggerAutoSkip()
+                                    }
+                                }
+                                is Resource.Error -> {
+                                    triggerAutoSkip()
+                                }
+                                else -> {}
+                            }
+                        }
+                    } else {
+                        val friendlyMsg = makeFriendlyError(errorMsg)
+                        _errorMessage.value = friendlyMsg
+                        _playbackState.value = PlaybackState.Error(friendlyMsg)
+                        triggerAutoSkip()
+                    }
                 }
             }
         }
@@ -486,6 +515,10 @@ class PlayerViewModel @Inject constructor(
      * Instead, we launch background tasks independently in viewModelScope.
      */
     private suspend fun playInternal(song: Song, generation: Long = _playGeneration) {
+        if (lastRetriedSongId != song.id) {
+            lastRetriedSongId = song.id
+            currentSongRetryCount = 0
+        }
         // OPTIMISTIC UPDATE: Set _currentSong immediately so the UI shows the song
         // while we fetch the stream URL. ExoPlayer transition will confirm later.
         _currentSong.value = song
