@@ -15,6 +15,7 @@ val NocheTextMuted = Color(0xFF68737D)
 val NochePrimary = Color(0xFF4682B4)
 val NochePrimaryLight = Color(0xFF6FA8D3)
 val NocheOnPrimary = Color(0xFF06131D)
+val NocheWarning = Color(0xFFFFC107)
 
 // ── Arena Theme Tokens ──
 val ArenaBackground = Color(0xFFF4ECE1)
@@ -28,6 +29,7 @@ val ArenaTextSecondary = Color(0xFF6B5B4B)
 val ArenaPrimary = Color(0xFF2F5F87)
 val ArenaPrimaryLight = Color(0xFF5B8FB9)
 val ArenaOnPrimary = Color(0xFFFFFFFF)
+val ArenaWarning = Color(0xFFA06A00)
 
 // ── Legacy Compatibility Tokens ──
 val XploitSteelBlue = NochePrimary

@@ -1,6 +1,7 @@
 package com.xploitmusic.app.core.theme
 
 import android.app.Activity
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -15,6 +16,9 @@ enum class AppTheme {
     NOCHE,
     ARENA
 }
+
+val ColorScheme.warning: Color
+    get() = if (this.background == ArenaBackground) ArenaWarning else NocheWarning
 
 val NocheColorScheme = darkColorScheme(
     primary = NochePrimary,

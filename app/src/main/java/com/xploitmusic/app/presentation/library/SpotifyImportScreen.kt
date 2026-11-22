@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.xploitmusic.app.core.theme.warning
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -222,7 +223,7 @@ private fun UnauthenticatedView(
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier.fillMaxWidth(0.8f).height(56.dp)
         ) {
-            Text("Conectar con Spotify", fontWeight = FontWeight.Bold, color = Color.White)
+            Text("Conectar con Spotify", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
         }
     }
 }
@@ -345,13 +346,13 @@ private fun ImportProgressView(
                     when (status.matchType) {
                         MatchType.EXACT -> Triple(Icons.Default.CheckCircle, MaterialTheme.colorScheme.primary, "Coincidencia exacta: ${status.song.title}")
                         MatchType.HIGH_CONFIDENCE -> Triple(Icons.Default.CheckCircle, MaterialTheme.colorScheme.primary, "Coincidencia encontrada: ${status.song.title}")
-                        MatchType.LOW_CONFIDENCE -> Triple(Icons.Default.Warning, Color(0xFFFFC107), "Baja Confianza: ${status.song.title}")
+                        MatchType.LOW_CONFIDENCE -> Triple(Icons.Default.Warning, MaterialTheme.colorScheme.warning, "Baja Confianza: ${status.song.title}")
                         MatchType.NO_MATCH -> Triple(Icons.Default.Error, MaterialTheme.colorScheme.error, "No match para: ${status.spotifyTrack.name}")
                     }
                 }
                 is TrackImportStatus.LowConfidence -> Triple(
                     Icons.Default.Warning,
-                    Color(0xFFFFC107),
+                    MaterialTheme.colorScheme.warning,
                     "Omitida por baja confianza: ${status.spotifyTrack.name}"
                 )
                 is TrackImportStatus.NoMatch -> Triple(Icons.Default.Error, MaterialTheme.colorScheme.error, "No encontrado: ${status.spotifyTrack.name}")
