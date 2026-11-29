@@ -2,16 +2,20 @@ package com.xploitmusic.app.data.repository
 
 import android.net.Uri
 import android.util.Log
+import android.webkit.CookieManager
 import com.xploitmusic.app.core.network.SpotifyOAuthLoopbackServer
+import com.xploitmusic.app.data.local.DataStoreSpotifyTokenStore
 import com.xploitmusic.app.data.local.SpotifyConfigurationStore
 import com.xploitmusic.app.data.local.SpotifyOAuthSessionStore
-import com.xploitmusic.app.data.local.dao.SpotifyTokenDao
+import com.xploitmusic.app.data.local.SpotifyWebSessionStore
 import com.xploitmusic.app.data.local.entity.SpotifyTokenEntity
 import com.xploitmusic.app.data.remote.SpotifyApi
 import com.xploitmusic.app.data.remote.SpotifyAuthApi
 import com.xploitmusic.app.data.remote.SpotifyPlaylistDto
 import com.xploitmusic.app.data.remote.SpotifyTrackDto
 import com.xploitmusic.app.data.remote.SpotifyUserProfileDto
+import com.xploitmusic.app.data.remote.SpotifyWebSessionExpired
+import com.xploitmusic.app.data.remote.SpotifyWebTokenClient
 import com.xploitmusic.app.domain.repository.SpotifyRepository
 import com.xploitmusic.app.domain.model.SpotifyOAuthCallback
 import kotlinx.coroutines.flow.Flow
@@ -30,10 +34,12 @@ import javax.inject.Singleton
 class SpotifyRepositoryImpl @Inject constructor(
     private val api: SpotifyApi,
     private val authApi: SpotifyAuthApi,
-    private val tokenDao: SpotifyTokenDao,
+    private val tokenStore: DataStoreSpotifyTokenStore,
     private val oauthSessionStore: SpotifyOAuthSessionStore,
     private val configurationStore: SpotifyConfigurationStore,
-    private val loopbackServer: SpotifyOAuthLoopbackServer
+    private val loopbackServer: SpotifyOAuthLoopbackServer,
+    private val webSessionStore: SpotifyWebSessionStore,
+    private val webTokenClient: SpotifyWebTokenClient
 ) : SpotifyRepository {
 
     private val refreshMutex = Mutex()
@@ -44,22 +50,25 @@ class SpotifyRepositoryImpl @Inject constructor(
         /** Renovar si faltan menos de 60 segundos */
         private const val REFRESH_THRESHOLD_MS = 60_000L
 
-        // Genera un code_verifier PKCE aleatorio (43-128 chars, URL-safe)
+        /**
+         * Marca en `refresh_token` para las sesiones abiertas con la cookie del WebView:
+         * en ese caso el token se renueva pidiéndolo otra vez con la cookie, no con OAuth.
+         */
+        private const val WEB_SESSION_REFRESH = "WEB_SESSION"
+
         fun generateCodeVerifier(): String {
-            val bytes = ByteArray(96)
+            val bytes = ByteArray(32)
             SecureRandom().nextBytes(bytes)
             return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         }
 
-        // SHA-256 del verifier, codificado en Base64 URL-safe
         fun generateCodeChallenge(verifier: String): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            val hash = digest.digest(verifier.toByteArray(Charsets.US_ASCII))
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash)
+            val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray())
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
         }
 
         fun generateState(): String {
-            val bytes = ByteArray(32)
+            val bytes = ByteArray(16)
             SecureRandom().nextBytes(bytes)
             return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         }
@@ -68,12 +77,12 @@ class SpotifyRepositoryImpl @Inject constructor(
     // ─── Auth ────────────────────────────────────────────────────────────────
 
     override fun isAuthenticated(): Flow<Boolean> =
-        tokenDao.observeToken().map { token ->
+        tokenStore.tokenFlow.map { token ->
             token != null && token.accessToken.isNotBlank() && token.refreshToken.isNotBlank()
         }
 
     override fun observeUserProfile(): Flow<SpotifyTokenEntity?> =
-        tokenDao.observeToken()
+        tokenStore.tokenFlow
 
     override suspend fun buildAuthUrl(): Result<String> = runCatching {
         val clientId = configurationStore.requireClientId()
@@ -114,7 +123,7 @@ class SpotifyRepositoryImpl @Inject constructor(
             val refreshToken = response.refreshToken
                 ?: throw IllegalStateException("Spotify no devolvió refresh_token")
             val expiresAt = System.currentTimeMillis() + (response.expiresIn * 1000L)
-            tokenDao.upsertToken(
+            tokenStore.saveToken(
                 SpotifyTokenEntity(
                     accessToken  = response.accessToken,
                     refreshToken = refreshToken,
@@ -129,10 +138,27 @@ class SpotifyRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun loginWithWebSession(
+        spDc: String?,
+        accessToken: String,
+        expiresAt: Long
+    ): Result<Unit> = runCatching {
+        if (spDc != null) webSessionStore.saveCookie(spDc)
+        tokenStore.saveToken(
+            SpotifyTokenEntity(
+                accessToken = accessToken,
+                refreshToken = WEB_SESSION_REFRESH,
+                expiresAt = expiresAt
+            )
+        )
+        Log.d(TAG, "Web session login OK")
+        Unit
+    }.onFailure { Log.e(TAG, "Web session login failed", it) }
+
     override suspend fun refreshTokenIfNeeded(): Result<Unit> = refreshToken(force = false)
 
     private suspend fun refreshToken(force: Boolean): Result<Unit> = refreshMutex.withLock {
-        val token = tokenDao.getToken()
+        val token = tokenStore.getToken()
             ?: return@withLock Result.failure(IllegalStateException("No hay sesión de Spotify"))
         if (!force && System.currentTimeMillis() < token.expiresAt - REFRESH_THRESHOLD_MS) {
             return@withLock Result.success(Unit)
@@ -140,12 +166,15 @@ class SpotifyRepositoryImpl @Inject constructor(
         if (token.refreshToken.isBlank()) {
             return@withLock Result.failure(IllegalStateException("La sesión no tiene refresh_token"))
         }
+        if (token.refreshToken == WEB_SESSION_REFRESH) {
+            return@withLock refreshWebSession(token)
+        }
         try {
             val response = authApi.refreshToken(
                 refreshToken = token.refreshToken,
                 clientId = configurationStore.requireClientId()
             )
-            tokenDao.upsertToken(
+            tokenStore.saveToken(
                 token.copy(
                     accessToken = response.accessToken,
                     refreshToken = response.refreshToken ?: token.refreshToken,
@@ -158,6 +187,20 @@ class SpotifyRepositoryImpl @Inject constructor(
             Log.e(TAG, "Token refresh failed", e)
             Result.failure(e)
         }
+    }
+
+    /** Renueva el token de una sesión abierta en el WebView usando la cookie guardada. */
+    private suspend fun refreshWebSession(token: SpotifyTokenEntity): Result<Unit> {
+        val cookie = webSessionStore.cookie()
+            ?: return Result.failure(SpotifyWebSessionExpired())
+        val webToken = webTokenClient.fetchToken(cookie).getOrElse {
+            return Result.failure(SpotifyWebSessionExpired())
+        }
+        tokenStore.saveToken(
+            token.copy(accessToken = webToken.accessToken, expiresAt = webToken.expiresAt)
+        )
+        Log.d(TAG, "Web session token refreshed")
+        return Result.success(Unit)
     }
 
     private suspend fun <T> authenticatedCall(block: suspend () -> T): T {
@@ -193,9 +236,9 @@ class SpotifyRepositoryImpl @Inject constructor(
     override suspend fun fetchAndStoreProfile(): Result<SpotifyUserProfileDto> {
         return try {
             val profile = authenticatedCall { api.getProfile() }
-            val token = tokenDao.getToken()
+            val token = tokenStore.getToken()
             if (token != null) {
-                tokenDao.upsertToken(
+                tokenStore.saveToken(
                     token.copy(
                         spotifyUserId = profile.id,
                         displayName   = profile.displayName ?: "",
@@ -206,7 +249,7 @@ class SpotifyRepositoryImpl @Inject constructor(
             Result.success(profile)
         } catch (e: Exception) {
             Log.e(TAG, "fetchProfile failed", e)
-            Result.failure(e)
+            Result.failure(SpotifyErrors.toUserError(e))
         }
     }
 
@@ -226,7 +269,7 @@ class SpotifyRepositoryImpl @Inject constructor(
             Result.success(all)
         } catch (e: Exception) {
             Log.e(TAG, "getAllPlaylists failed", e)
-            Result.failure(e)
+            Result.failure(SpotifyErrors.toUserError(e))
         }
     }
 
@@ -257,14 +300,17 @@ class SpotifyRepositoryImpl @Inject constructor(
             Result.success(all)
         } catch (e: Exception) {
             Log.e(TAG, "getAllPlaylistTracks failed", e)
-            Result.failure(e)
+            Result.failure(SpotifyErrors.toUserError(e))
         }
     }
 
     override suspend fun logout() {
         loopbackServer.stop()
         oauthSessionStore.clear()
-        tokenDao.deleteToken()
+        tokenStore.deleteToken()
+        webSessionStore.clear()
+        CookieManager.getInstance().removeAllCookies(null)
+        CookieManager.getInstance().flush()
         Log.d(TAG, "Logged out")
     }
 }

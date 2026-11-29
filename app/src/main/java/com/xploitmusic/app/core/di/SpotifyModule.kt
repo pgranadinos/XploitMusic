@@ -1,11 +1,13 @@
 package com.xploitmusic.app.core.di
 
+import com.xploitmusic.app.data.local.DataStoreSpotifyTokenStore
 import com.xploitmusic.app.data.local.SpotifyOAuthSessionStore
+import com.xploitmusic.app.data.local.SpotifyWebSessionStore
 import com.xploitmusic.app.data.local.SpotifyConfigurationStore
 import com.xploitmusic.app.core.network.SpotifyOAuthLoopbackServer
 import com.xploitmusic.app.data.remote.SpotifyApi
 import com.xploitmusic.app.data.remote.SpotifyAuthApi
-import com.xploitmusic.app.data.local.dao.SpotifyTokenDao
+import com.xploitmusic.app.data.remote.SpotifyWebTokenClient
 import com.xploitmusic.app.data.repository.SpotifyMatchingEngine
 import com.xploitmusic.app.data.repository.SpotifyRepositoryImpl
 import com.xploitmusic.app.data.repository.SpotifyPlaylistPersister
@@ -27,18 +29,22 @@ object SpotifyModule {
     fun provideSpotifyRepository(
         api: SpotifyApi,
         authApi: SpotifyAuthApi,
-        tokenDao: SpotifyTokenDao,
+        tokenStore: DataStoreSpotifyTokenStore,
         oauthSessionStore: SpotifyOAuthSessionStore,
         configurationStore: SpotifyConfigurationStore,
-        loopbackServer: SpotifyOAuthLoopbackServer
+        loopbackServer: SpotifyOAuthLoopbackServer,
+        webSessionStore: SpotifyWebSessionStore,
+        webTokenClient: SpotifyWebTokenClient
     ): SpotifyRepository {
         return SpotifyRepositoryImpl(
             api,
             authApi,
-            tokenDao,
+            tokenStore,
             oauthSessionStore,
             configurationStore,
-            loopbackServer
+            loopbackServer,
+            webSessionStore,
+            webTokenClient
         )
     }
 

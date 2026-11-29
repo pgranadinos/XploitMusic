@@ -59,8 +59,19 @@ class ImportPlaylistUseCase @Inject constructor(
         private const val MAX_CANDIDATES = 8
     }
 
-    fun execute(playlist: SpotifyPlaylistDto): Flow<ImportProgress> = flow {
-        val tracksResult = spotifyRepository.getAllPlaylistTracks(playlist.id)
+    /**
+     * @param preloadedTracks canciones ya resueltas por otra fuente (por ejemplo el enlace
+     * público de Spotify). Si es null se piden a la Web API con la sesión del usuario.
+     */
+    fun execute(
+        playlist: SpotifyPlaylistDto,
+        preloadedTracks: List<SpotifyTrackDto>? = null
+    ): Flow<ImportProgress> = flow {
+        val tracksResult = if (preloadedTracks != null) {
+            Result.success(preloadedTracks)
+        } else {
+            spotifyRepository.getAllPlaylistTracks(playlist.id)
+        }
         val tracks = tracksResult.getOrElse {
             Log.e(TAG, "Error fetching tracks: ${it.message}")
             emit(

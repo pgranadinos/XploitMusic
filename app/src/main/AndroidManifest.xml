@@ -15,7 +15,9 @@
 
     <application
         android:name=".XploitApp"
-        android:allowBackup="false"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -49,6 +51,15 @@
                 <data android:scheme="app" android:host="xploitmusic" android:pathPrefix="/spotify-import" />
             </intent-filter>
         </activity>
+
+        <!-- Login de Spotify con la página real (cualquier cuenta). Sin aceleración por hardware:
+             con ella el WebView de este dispositivo pinta el fondo pero no el contenido. -->
+        <activity
+            android:name=".presentation.library.SpotifyWebLoginActivity"
+            android:exported="false"
+            android:hardwareAccelerated="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.XploitMusic" />
 
         <!-- Service for Media3 -->
         <receiver

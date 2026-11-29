@@ -37,7 +37,6 @@ import com.xploitmusic.app.data.remote.SpotifyPlaylistDto
 import com.xploitmusic.app.data.repository.SpotifyMatchingEngine.MatchType
 import com.xploitmusic.app.domain.usecase.ImportProgress
 import com.xploitmusic.app.domain.usecase.TrackImportStatus
-import com.xploitmusic.app.data.local.SpotifyConfigurationStore
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,8 +46,8 @@ fun SpotifyImportScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
-    val spotifyClientId by viewModel.spotifyClientId.collectAsState()
     val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
         viewModel.authUrlEvents.collect { url ->
@@ -56,7 +55,14 @@ fun SpotifyImportScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Importar desde Spotify", fontWeight = FontWeight.Bold) },
@@ -66,7 +72,7 @@ fun SpotifyImportScreen(
                     }
                 },
                 actions = {
-                    if (userProfile != null) {
+                    if (userProfile != null && uiState is SpotifyImportState.PlaylistsLoaded) {
                         TextButton(onClick = { viewModel.logout() }) {
                             Text("Cerrar Sesión")
                         }
@@ -90,17 +96,21 @@ fun SpotifyImportScreen(
                 }
                 is SpotifyImportState.Unauthenticated -> {
                     UnauthenticatedView(
-                        initialClientId = spotifyClientId,
-                        onLoginClick = viewModel::startOAuth,
-                        onOpenDashboard = {
-                            context.startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://developer.spotify.com/dashboard")
-                                )
-                            )
-                        }
+                        onImportLink = viewModel::importFromLink
                     )
+                }
+                is SpotifyImportState.FetchingPlaylist -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator()
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            "Leyendo la playlist de Spotify...",
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
                 }
                 is SpotifyImportState.LoadingPlaylists -> {
                     Column(
@@ -154,24 +164,20 @@ fun SpotifyImportScreen(
 
 @Composable
 private fun UnauthenticatedView(
-    initialClientId: String,
-    onLoginClick: (String) -> Unit,
-    onOpenDashboard: () -> Unit
+    onImportLink: (String) -> Unit
 ) {
-    var clientId by rememberSaveable(initialClientId) { mutableStateOf(initialClientId) }
+    var link by rememberSaveable { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .padding(horizontal = 24.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Dummy Spotify Icon presentation (Aesthetic purposes)
         Box(
             modifier = Modifier
-                .size(100.dp)
+                .size(88.dp)
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
@@ -179,52 +185,55 @@ private fun UnauthenticatedView(
                 Icons.Default.LibraryMusic,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(44.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(20.dp))
         Text(
-            "Conecta tu cuenta Spotify",
+            "Importar una playlist",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "Importa tus playlists a XploitMusic. Se usarán sus metadatos para buscar equivalencias y guardarlas localmente. Spotify no proporciona el audio de reproducción.",
+            "Pega el enlace de una playlist pública de Spotify. XploitMusic solo lee los " +
+                "nombres y artistas para buscar el audio aquí.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(24.dp))
         OutlinedTextField(
-            value = clientId,
-            onValueChange = { clientId = it.trim() },
-            label = { Text("Spotify Client ID") },
+            value = link,
+            onValueChange = { link = it.trim() },
+            label = { Text("Enlace de la playlist") },
+            placeholder = { Text("https://open.spotify.com/playlist/...") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        Spacer(modifier = Modifier.height(12.dp))
+        Button(
+            onClick = { onImportLink(link) },
+            enabled = link.isNotBlank(),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth().height(56.dp)
+        ) {
+            Text(
+                "Importar por enlace",
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimary
+            )
+        }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            "URI para registrar: ${SpotifyConfigurationStore.REGISTERED_REDIRECT_URI}",
+            "Solo playlists públicas, hasta 100 canciones.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        TextButton(onClick = onOpenDashboard) {
-            Text("Abrir Spotify Developer Dashboard")
-        }
-        Spacer(modifier = Modifier.height(32.dp))
-        Button(
-            onClick = { onLoginClick(clientId) },
-            enabled = clientId.isNotBlank(),
-            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.fillMaxWidth(0.8f).height(56.dp)
-        ) {
-            Text("Conectar con Spotify", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
-        }
     }
 }
 

@@ -30,6 +30,14 @@ interface SpotifyRepository {
      */
     suspend fun exchangeCode(code: String, state: String): Result<Unit>
 
+    /**
+     * Inicia sesión con el token que el reproductor web de Spotify genera tras el login.
+     *
+     * No depende del modo desarrollo de la Web API: vale para cualquier cuenta y da acceso a
+     * sus playlists privadas. La cookie `sp_dc` se guarda para poder renovar la sesión.
+     */
+    suspend fun loginWithWebSession(spDc: String?, accessToken: String, expiresAt: Long): Result<Unit>
+
     /** Refresca el access_token si está a <60s de expirar */
     suspend fun refreshTokenIfNeeded(): Result<Unit>
 
