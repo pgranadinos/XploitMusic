@@ -74,6 +74,10 @@ abstract class DataModule {
 
     @Binds
     @Singleton
+    abstract fun bindDownloadNetworkSettings(impl: com.xploitmusic.app.data.local.DataStoreDownloadNetworkSettings): com.xploitmusic.app.domain.repository.DownloadNetworkSettings
+
+    @Binds
+    @Singleton
     abstract fun bindShareSettings(impl: com.xploitmusic.app.data.local.DataStoreShareSettings): com.xploitmusic.app.domain.repository.ShareSettings
 
     companion object {

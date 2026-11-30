@@ -19,9 +19,17 @@ interface DownloadDao {
     @Query("SELECT * FROM downloaded_tracks WHERE status = 'COMPLETED' ORDER BY downloadedAt DESC")
     fun getCompleted(): Flow<List<DownloadedTrackEntity>>
 
-    /** Active downloads (queued, downloading, paused) */
-    @Query("SELECT * FROM downloaded_tracks WHERE status IN ('QUEUED', 'DOWNLOADING', 'PAUSED')")
+    /** Active downloads (pending, queued, downloading, paused) */
+    @Query("SELECT * FROM downloaded_tracks WHERE status IN ('PENDING', 'QUEUED', 'DOWNLOADING', 'PAUSED')")
     fun getActive(): Flow<List<DownloadedTrackEntity>>
+
+    /** Downloads waiting for a network constraint (backup restore / import) */
+    @Query("SELECT * FROM downloaded_tracks WHERE status = 'PENDING'")
+    suspend fun getPending(): List<DownloadedTrackEntity>
+
+    /** Downloads waiting to run (pending or queued), used when the network preference changes */
+    @Query("SELECT * FROM downloaded_tracks WHERE status IN ('PENDING', 'QUEUED')")
+    suspend fun getWaiting(): List<DownloadedTrackEntity>
 
     /** Get a download by song ID */
     @Query("SELECT * FROM downloaded_tracks WHERE songId = :songId")

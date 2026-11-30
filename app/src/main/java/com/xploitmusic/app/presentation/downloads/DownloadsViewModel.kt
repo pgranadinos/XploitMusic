@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.data.repository.OfflineManager
+import com.xploitmusic.app.domain.model.DownloadNetworkPreference
+import com.xploitmusic.app.domain.repository.DownloadNetworkSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,7 +18,8 @@ import javax.inject.Inject
 
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
-    private val offlineManager: OfflineManager
+    private val offlineManager: OfflineManager,
+    private val downloadNetworkSettings: DownloadNetworkSettings
 ) : ViewModel() {
 
     companion object {
@@ -54,9 +57,10 @@ class DownloadsViewModel @Inject constructor(
     private val _maxStorageBytes = MutableStateFlow(DEFAULT_MAX_BYTES)
     val maxStorageBytes: StateFlow<Long> = _maxStorageBytes.asStateFlow()
 
-    /** WiFi-only toggle preference */
-    private val _wifiOnly = MutableStateFlow(true)
-    val wifiOnly: StateFlow<Boolean> = _wifiOnly.asStateFlow()
+    /** WiFi-only preference, persisted in DataStore */
+    val wifiOnly: StateFlow<Boolean> = downloadNetworkSettings.preference
+        .map { it == DownloadNetworkPreference.WIFI_ONLY }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     // ── Actions ──
 
@@ -85,7 +89,10 @@ class DownloadsViewModel @Inject constructor(
     }
 
     fun setWifiOnly(wifiOnly: Boolean) {
-        _wifiOnly.value = wifiOnly
+        downloadNetworkSettings.setPreference(
+            if (wifiOnly) DownloadNetworkPreference.WIFI_ONLY
+            else DownloadNetworkPreference.MOBILE_ALLOWED
+        )
     }
 
     /** Format bytes as human-readable string (KB / MB) */

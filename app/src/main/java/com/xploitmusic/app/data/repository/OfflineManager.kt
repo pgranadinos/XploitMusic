@@ -15,8 +15,10 @@ import com.xploitmusic.app.data.local.dao.DownloadDao
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.data.service.DownloadWorker
 import com.xploitmusic.app.data.service.StorageCleanupWorker
+import com.xploitmusic.app.domain.model.DownloadNetworkPreference
 import com.xploitmusic.app.domain.model.DownloadQuality
 import com.xploitmusic.app.domain.model.Song
+import com.xploitmusic.app.domain.repository.DownloadNetworkSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,11 +39,28 @@ import javax.inject.Singleton
 @Singleton
 class OfflineManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val downloadDao: DownloadDao
+    private val downloadDao: DownloadDao,
+    private val downloadNetworkSettings: DownloadNetworkSettings
 ) {
     companion object {
         private const val TAG = "XploitDebug"
         const val DEFAULT_MAX_STORAGE_BYTES = 500L * 1024 * 1024 // 500 MB
+
+        private val AUDIO_EXTENSIONS = listOf("m4a", "webm", "mp3", "ogg", "aac")
+
+        /** Red exigida a WorkManager según la preferencia del usuario. */
+        internal fun networkTypeFor(preference: DownloadNetworkPreference): NetworkType =
+            when (preference) {
+                DownloadNetworkPreference.WIFI_ONLY -> NetworkType.UNMETERED
+                DownloadNetworkPreference.MOBILE_ALLOWED -> NetworkType.CONNECTED
+            }
+
+        /** Constraint de descarga según la preferencia del usuario. */
+        internal fun constraintsFor(preference: DownloadNetworkPreference): Constraints =
+            Constraints.Builder()
+                .setRequiredNetworkType(networkTypeFor(preference))
+                .setRequiresStorageNotLow(true)
+                .build()
     }
 
     // Hilt injects XploitApp fields before Application.onCreate. Resolving WorkManager here
@@ -60,7 +79,6 @@ class OfflineManager @Inject constructor(
     fun downloadTrack(
         song: Song,
         quality: DownloadQuality = DownloadQuality.NORMAL,
-        wifiOnly: Boolean = true,
         fromPlaylist: String? = null
     ) {
         val entity = DownloadedTrackEntity(
@@ -77,17 +95,12 @@ class OfflineManager @Inject constructor(
         scope.launch {
             val wasEnqueued = downloadDao.enqueueDownload(entity)
             if (wasEnqueued) {
-                val constraints = Constraints.Builder()
-                    .setRequiredNetworkType(
-                        if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
-                    )
-                    .setRequiresStorageNotLow(true)
-                    .build()
+                val constraints = constraintsFor(downloadNetworkSettings.preference.value)
 
                 val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                     .setInputData(workDataOf(
-                        "songId" to song.id,
-                        "quality" to quality.name
+                        DownloadWorker.KEY_SONG_ID to song.id,
+                        DownloadWorker.KEY_QUALITY to quality.name
                     ))
                     .setConstraints(constraints)
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
@@ -111,11 +124,10 @@ class OfflineManager @Inject constructor(
     fun downloadPlaylist(
         playlistName: String,
         songs: List<Song>,
-        quality: DownloadQuality = DownloadQuality.NORMAL,
-        wifiOnly: Boolean = true
+        quality: DownloadQuality = DownloadQuality.NORMAL
     ) {
         songs.forEach { song ->
-            downloadTrack(song, quality, wifiOnly, fromPlaylist = playlistName)
+            downloadTrack(song, quality, fromPlaylist = playlistName)
         }
         Log.d(TAG, "OfflineManager: Queued ${songs.size} tracks from playlist '$playlistName'")
     }
@@ -211,10 +223,7 @@ class OfflineManager @Inject constructor(
             entity.filePath?.let { File(it).delete() }
             downloadDao.updateProgress(songId, "QUEUED", 0)
 
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .setRequiresStorageNotLow(true)
-                .build()
+            val constraints = constraintsFor(downloadNetworkSettings.preference.value)
 
             val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                 .setInputData(workDataOf(
@@ -256,6 +265,102 @@ class OfflineManager @Inject constructor(
                 Log.w(TAG, "OfflineManager: Integrity failure for '${entity.title}'")
             }
         }
+    }
+
+    /**
+     * Reconcile completed downloads after a restore.
+     * If the physical audio file is missing, the row becomes PENDING so it is
+     * re-downloaded automatically with the current network preference.
+     */
+    suspend fun reconcileDownloads() {
+        val completed = downloadDao.getCompleted().first()
+        completed.forEach { entity ->
+            val path = entity.filePath ?: getOfflineFilePath(entity.songId)
+            val file = path?.let { File(it) }
+            if (file == null || !file.exists() || file.length() == 0L) {
+                downloadDao.insertRaw(
+                    entity.copy(
+                        status = "PENDING",
+                        progress = 0,
+                        filePath = null,
+                        fileSizeBytes = 0,
+                        checksum = null,
+                        errorMessage = "Se descargará automáticamente"
+                    )
+                )
+                Log.w(TAG, "OfflineManager: Reconciled missing download for '${entity.title}' -> PENDING")
+            }
+        }
+    }
+
+    /**
+     * Queue every PENDING download (restored from a backup or reconciled after
+     * an Auto Backup restore) with the current network preference.
+     */
+    suspend fun enqueuePendingDownloads() {
+        val pending = downloadDao.getPending()
+        if (pending.isEmpty()) return
+        val networkType = networkTypeFor(downloadNetworkSettings.preference.value)
+        pending.forEach { entity ->
+            downloadDao.updateProgress(entity.songId, "QUEUED", 0)
+            enqueueWorker(entity, networkType)
+        }
+        Log.d(TAG, "OfflineManager: Re-queued ${pending.size} pending downloads")
+    }
+
+    /**
+     * Re-apply the network constraint to downloads that are still waiting.
+     * RUNNING/PAUSED downloads are left untouched so progress is not lost.
+     */
+    suspend fun rescheduleWaitingDownloads(preference: DownloadNetworkPreference) {
+        val waiting = downloadDao.getWaiting()
+        if (waiting.isEmpty()) return
+        val networkType = networkTypeFor(preference)
+        waiting.forEach { entity ->
+            if (entity.status == "PENDING") {
+                downloadDao.updateProgress(entity.songId, "QUEUED", 0)
+            }
+            enqueueWorker(entity, networkType)
+        }
+        Log.d(TAG, "OfflineManager: Rescheduled ${waiting.size} downloads for $preference")
+    }
+
+    /**
+     * Looks for an already downloaded audio file for [songId] in the downloads
+     * directory, following the same naming used by DownloadWorker.
+     */
+    fun findExistingAudioFile(songId: String): File? {
+        val downloadDir = File(context.filesDir, "downloads")
+        if (!downloadDir.isDirectory) return null
+        return AUDIO_EXTENSIONS.asSequence()
+            .map { extension -> File(downloadDir, "$songId.$extension") }
+            .firstOrNull { it.exists() && it.length() > 0L }
+    }
+
+    private fun enqueueWorker(
+        entity: DownloadedTrackEntity,
+        networkType: NetworkType
+    ) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(networkType)
+            .setRequiresStorageNotLow(true)
+            .build()
+
+        val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+            .setInputData(workDataOf(
+                DownloadWorker.KEY_SONG_ID to entity.songId,
+                DownloadWorker.KEY_QUALITY to entity.quality
+            ))
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .addTag("download_${entity.songId}")
+            .build()
+
+        workManager.enqueueUniqueWork(
+            "download_${entity.songId}",
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
     }
 
     /**

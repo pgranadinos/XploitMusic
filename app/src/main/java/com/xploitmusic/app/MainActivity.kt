@@ -278,6 +278,11 @@ fun XploitAppNavigation(
                     onNavigateBack = { navController.popBackStack() }
                 )
             }
+            composable("backup") {
+                com.xploitmusic.app.presentation.backup.BackupScreen(
+                    onNavigateBack = { navController.popBackStack() }
+                )
+            }
             composable("spotifyImport") {
                 com.xploitmusic.app.presentation.library.SpotifyImportScreen(
                     onNavigateBack = { navController.popBackStack() }

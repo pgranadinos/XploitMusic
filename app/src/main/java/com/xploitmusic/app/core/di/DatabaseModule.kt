@@ -32,7 +32,8 @@ object DatabaseModule {
             XploitDatabase.MIGRATION_7_8,
             XploitDatabase.MIGRATION_8_9,
             XploitDatabase.MIGRATION_9_10,
-            XploitDatabase.MIGRATION_10_11
+            XploitDatabase.MIGRATION_10_11,
+            XploitDatabase.MIGRATION_11_12
         )
 
         if (com.xploitmusic.app.BuildConfig.DEBUG) {
@@ -70,10 +71,5 @@ object DatabaseModule {
     @Provides
     fun providePlayHistoryDao(database: XploitDatabase): PlayHistoryDao {
         return database.playHistoryDao()
-    }
-
-    @Provides
-    fun provideSpotifyTokenDao(database: XploitDatabase): com.xploitmusic.app.data.local.dao.SpotifyTokenDao {
-        return database.spotifyTokenDao()
     }
 }

@@ -39,6 +39,9 @@ interface SongDao {
 
     // --- Mutations ---
 
+    @Query("SELECT * FROM songs")
+    fun getAllSongs(): Flow<List<SongEntity>>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSong(song: SongEntity)
 

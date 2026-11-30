@@ -15,7 +15,13 @@ import coil.memory.MemoryCache
 import com.xploitmusic.app.core.util.CrashHandler
 import com.xploitmusic.app.core.util.PlaybackLogManager
 import com.xploitmusic.app.data.repository.OfflineManager
+import com.xploitmusic.app.domain.repository.DownloadNetworkSettings
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -29,6 +35,11 @@ class XploitApp : Application(), ImageLoaderFactory, Configuration.Provider {
 
     @Inject
     lateinit var playbackLogManager: PlaybackLogManager
+
+    @Inject
+    lateinit var downloadNetworkSettings: DownloadNetworkSettings
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
         get() = createWorkManagerConfiguration(workerFactory)
@@ -62,6 +73,23 @@ class XploitApp : Application(), ImageLoaderFactory, Configuration.Provider {
 
         // Schedule periodic storage integrity check + LRU eviction
         offlineManager.schedulePeriodicCleanup()
+
+        // Tras una restauración (Auto Backup), la base puede tener descargas
+        // completas cuyos archivos ya no existen: pasan a PENDING y se reencolan
+        // con la preferencia de red vigente.
+        appScope.launch {
+            offlineManager.reconcileDownloads()
+            offlineManager.enqueuePendingDownloads()
+        }
+
+        // Al cambiar la preferencia de red, se reprograman las descargas en espera.
+        appScope.launch {
+            downloadNetworkSettings.preference
+                .drop(1)
+                .collect { preference ->
+                    offlineManager.rescheduleWaitingDownloads(preference)
+                }
+        }
     }
 
     override fun newImageLoader(): ImageLoader {

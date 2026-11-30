@@ -347,6 +347,7 @@ private fun ActiveTab(
                 )
                 Text(
                     when (track.status) {
+                        "PENDING" -> "Pendiente · se descargará automáticamente"
                         "QUEUED" -> "En espera de descarga"
                         "DOWNLOADING" -> "Descargando · ${track.progress.coerceIn(0, 100)}%"
                         "PAUSED" -> "En pausa · ${track.progress.coerceIn(0, 100)}%"
