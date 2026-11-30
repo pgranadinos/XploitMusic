@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Auto Backup para Android 6.0 - 11 (API 23-30).
+
+    Inclusiones explícitas: solo la base Room y el DataStore de ajustes.
+    Exclusiones explícitas: sesión de Spotify (cookie web y sesión OAuth),
+    almacenamiento/cookies del WebView, audio descargado y cachés.
+    Nota: al usar <include>, Android deja de respaldar el resto de archivos
+    por defecto; las <exclude> se declaran igualmente para dejar el alcance
+    documentado y protegido ante cambios futuros.
+-->
+<full-backup-content>
+    <include domain="database" path="xploit_music.db" />
+    <include domain="database" path="xploit_music.db-wal" />
+    <include domain="database" path="xploit_music.db-shm" />
+    <include domain="file" path="datastore/xploit_settings.preferences_pb" />
+
+    <exclude domain="sharedpref" path="spotify_web_session.xml" />
+    <exclude domain="sharedpref" path="spotify_oauth_session.xml" />
+    <exclude domain="root" path="app_webview/" />
+    <exclude domain="file" path="downloads/" />
+    <exclude domain="root" path="cache/" />
+    <exclude domain="root" path="code_cache/" />
+</full-backup-content>

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Auto Backup para Android 12+ (API 31+).
+
+    Mismo alcance que backup_rules.xml, aplicado tanto a la copia en la nube
+    como a la transferencia directa entre dispositivos: base Room y DataStore
+    de ajustes sí; sesión de Spotify, WebView, audio descargado y cachés no.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="database" path="xploit_music.db" />
+        <include domain="database" path="xploit_music.db-wal" />
+        <include domain="database" path="xploit_music.db-shm" />
+        <include domain="file" path="datastore/xploit_settings.preferences_pb" />
+
+        <exclude domain="sharedpref" path="spotify_web_session.xml" />
+        <exclude domain="sharedpref" path="spotify_oauth_session.xml" />
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="file" path="downloads/" />
+        <exclude domain="root" path="cache/" />
+        <exclude domain="root" path="code_cache/" />
+    </cloud-backup>
+
+    <device-transfer>
+        <include domain="database" path="xploit_music.db" />
+        <include domain="database" path="xploit_music.db-wal" />
+        <include domain="database" path="xploit_music.db-shm" />
+        <include domain="file" path="datastore/xploit_settings.preferences_pb" />
+
+        <exclude domain="sharedpref" path="spotify_web_session.xml" />
+        <exclude domain="sharedpref" path="spotify_oauth_session.xml" />
+        <exclude domain="root" path="app_webview/" />
+        <exclude domain="file" path="downloads/" />
+        <exclude domain="root" path="cache/" />
+        <exclude domain="root" path="code_cache/" />
+    </device-transfer>
+</data-extraction-rules>

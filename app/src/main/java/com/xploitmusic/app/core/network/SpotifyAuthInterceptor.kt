@@ -1,6 +1,6 @@
 package com.xploitmusic.app.core.network
 
-import com.xploitmusic.app.data.local.dao.SpotifyTokenDao
+import com.xploitmusic.app.data.local.DataStoreSpotifyTokenStore
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.Response
@@ -10,7 +10,7 @@ import javax.inject.Inject
  * Interceptor para inyectar el token OAuth de Spotify en las peticiones a la Web API.
  */
 class SpotifyAuthInterceptor @Inject constructor(
-    private val tokenDao: SpotifyTokenDao
+    private val tokenStore: DataStoreSpotifyTokenStore
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -21,7 +21,7 @@ class SpotifyAuthInterceptor @Inject constructor(
         }
 
         // Obtener token sincrónicamente (estamos en un background thread del OkHttp Dispatcher)
-        val token = runBlocking { tokenDao.getToken()?.accessToken }
+        val token = runBlocking { tokenStore.getToken()?.accessToken }
 
         val authenticatedRequest = if (token != null) {
             request.newBuilder()
