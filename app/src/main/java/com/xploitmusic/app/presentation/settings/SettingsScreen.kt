@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import com.xploitmusic.app.core.theme.AppTheme
+import com.xploitmusic.app.domain.model.DownloadNetworkPreference
 import com.xploitmusic.app.domain.repository.ShareMode
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -34,12 +35,15 @@ import com.xploitmusic.app.BuildConfig
 @Composable
 fun SettingsScreen(
     onNavigateBack: () -> Unit,
+    onNavigateToBackup: () -> Unit,
+    downloadNetworkViewModel: DownloadNetworkViewModel = hiltViewModel(),
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
     val isAutoplayEnabled by viewModel.isAutoplayEnabled.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
     val shareMode by viewModel.shareMode.collectAsState()
+    val downloadNetwork by downloadNetworkViewModel.preference.collectAsState()
     val storageUsedFormatted by viewModel.storageUsedFormatted.collectAsState()
     val recentAuditLogs by viewModel.recentAuditLogs.collectAsState()
 
@@ -227,6 +231,31 @@ fun SettingsScreen(
                         )
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Solo por Wi‑Fi",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Descargar únicamente con una red Wi‑Fi",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = downloadNetwork == DownloadNetworkPreference.WIFI_ONLY,
+                            onCheckedChange = { wifiOnly ->
+                                downloadNetworkViewModel.setWifiOnly(wifiOnly)
+                            }
+                        )
+                    }
+
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                     OutlinedButton(
@@ -325,7 +354,41 @@ fun SettingsScreen(
                 }
             }
 
-            // ── Section 4: Acerca de ──
+            // ── Section 4: Respaldo ──
+            SettingsSectionHeader(title = "Respaldo", icon = Icons.Default.Storage)
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Exporta tu biblioteca a un archivo JSON e impórtala en este u otro dispositivo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedButton(
+                        onClick = onNavigateToBackup,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Storage,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Abrir respaldo")
+                    }
+                }
+            }
+
+            // ── Section 5: Acerca de ──
             SettingsSectionHeader(title = "Acerca de", icon = Icons.Default.Info)
 
             Surface(

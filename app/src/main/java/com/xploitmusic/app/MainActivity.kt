@@ -275,7 +275,8 @@ fun XploitAppNavigation(
             }
             composable("settings") {
                 com.xploitmusic.app.presentation.settings.SettingsScreen(
-                    onNavigateBack = { navController.popBackStack() }
+                    onNavigateBack = { navController.popBackStack() },
+                    onNavigateToBackup = { navController.navigate("backup") }
                 )
             }
             composable("backup") {
