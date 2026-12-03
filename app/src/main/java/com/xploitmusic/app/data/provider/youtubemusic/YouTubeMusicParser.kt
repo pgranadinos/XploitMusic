@@ -46,9 +46,9 @@ internal class YouTubeMusicParser {
                 ChartEntry(rank, song)
             }.distinctBy { it.song.id }.sortedBy { it.rank }.toList()
 
-    fun parseSearchSongs(response: JsonObject): List<Song> =
+    fun parseSearchSongs(response: JsonObject, allowUserUploads: Boolean = false): List<Song> =
         response.objectsNamed(RESPONSIVE_ITEM)
-            .mapNotNull { parseResponsiveItem(it, officialAudioOnly = true) }
+            .mapNotNull { parseResponsiveItem(it, officialAudioOnly = !allowUserUploads, allowUserUploads) }
             .toList()
             .deduplicated()
 
@@ -101,13 +101,17 @@ internal class YouTubeMusicParser {
             .maxWithOrNull(compareBy<Triple<Int, String, String>> { it.first }.thenBy { it.second })
             ?.third
 
-    private fun parseResponsiveItem(renderer: JsonObject, officialAudioOnly: Boolean): Song? {
+    private fun parseResponsiveItem(
+        renderer: JsonObject,
+        officialAudioOnly: Boolean,
+        allowUserUploads: Boolean = false,
+    ): Song? {
         if (renderer.string("musicItemRendererDisplayPolicy")
                 == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
         ) return null
 
         val videoType = renderer.firstStringNamed("musicVideoType")
-        if (!isAcceptedVideoType(videoType, officialAudioOnly)) return null
+        if (!isAcceptedVideoType(videoType, officialAudioOnly, allowUserUploads)) return null
 
         val columns = renderer.array("flexColumns")
         val title = columns?.getOrNull(0)?.asJsonObject
@@ -124,7 +128,9 @@ internal class YouTubeMusicParser {
                 .firstOrNull(::isUsableArtistFallback)
                 ?.let(::listOf)
                 .orEmpty()
-        }.joinToString(", ").ifBlank { "YouTube Music" }
+        }.joinToString(", ")
+            .ifBlank { renderer.accessibilityArtist(title).orEmpty() }
+            .ifBlank { "YouTube Music" }
 
         return Song(
             id = videoId,
@@ -162,10 +168,14 @@ internal class YouTubeMusicParser {
         )
     }
 
-    private fun isAcceptedVideoType(videoType: String?, officialAudioOnly: Boolean): Boolean {
-        if (videoType == "MUSIC_VIDEO_TYPE_UGC" ||
-            videoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
-        ) return false
+    private fun isAcceptedVideoType(
+        videoType: String?,
+        officialAudioOnly: Boolean,
+        allowUserUploads: Boolean = false,
+    ): Boolean {
+        // Los podcasts nunca son música, ni siquiera como último recurso.
+        if (videoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE") return false
+        if (videoType == "MUSIC_VIDEO_TYPE_UGC" && !allowUserUploads) return false
         return !officialAudioOnly || videoType == "MUSIC_VIDEO_TYPE_ATV"
     }
 
@@ -185,7 +195,36 @@ internal class YouTubeMusicParser {
         return value.isNotBlank() &&
             value != "•" && value != "·" &&
             !value.matches(DURATION_REGEX) &&
+            !value.matches(PLAY_COUNT_REGEX) &&
             value.lowercase(Locale.ROOT) !in NON_ARTIST_LABELS
+    }
+
+    /**
+     * En la búsqueda general algunos resultados (sobre todo los "mejores
+     * resultados" y las subidas de usuario) no traen el artista en
+     * `flexColumns`, solo en la etiqueta de accesibilidad del botón de play:
+     * "Reproducir <título> - <artista>". Los ajustes fijan `hl=es`, así que la
+     * etiqueta es estable; se usa como último recurso.
+     */
+    private fun JsonObject.accessibilityArtist(title: String): String? {
+        val label = objectValue("overlay")
+            ?.objectValue("musicItemThumbnailOverlayRenderer")
+            ?.objectValue("content")
+            ?.objectValue("musicPlayButtonRenderer")
+            ?.objectValue("accessibilityPlayData")
+            ?.objectValue("accessibilityData")
+            ?.string("label")
+            ?.trim()
+            ?: return null
+        val prefix = PLAY_LABEL_PREFIXES.firstOrNull { label.startsWith(it, ignoreCase = true) }
+            ?: return null
+        val rest = label.substring(prefix.length).trim()
+        val artist = if (rest.startsWith(title)) {
+            rest.removePrefix(title).trim().removePrefix("-").trim()
+        } else {
+            rest.substringAfterLast(" - ").trim()
+        }
+        return artist.takeIf { it.isNotBlank() && !it.equals(title, ignoreCase = true) }
     }
 
     private fun JsonObject.durationSeconds(): Long {
@@ -327,8 +366,14 @@ internal class YouTubeMusicParser {
         )
         private val NON_WORD_REGEX = Regex("""[^\p{L}\p{N}]+""")
         private val WHITESPACE_REGEX = Regex("""\s+""")
+        private val PLAY_COUNT_REGEX = Regex(
+            """(?i)^[\d.,]+\s*[kmb]?\s*(?:reproducciones|views|visualizaciones|vistas|reproduções)$"""
+        )
+        private val PLAY_LABEL_PREFIXES = listOf("Reproducir ", "Pausar ", "Play ", "Pause ")
         private val NON_ARTIST_LABELS = setOf(
-            "song", "songs", "canción", "canciones", "album", "álbum", "single", "ep"
+            "song", "songs", "canción", "canciones", "album", "álbum", "single", "ep",
+            "video", "vídeo", "podcast", "podcast episode", "lista de reproducción",
+            "perfil", "artista"
         )
     }
 }

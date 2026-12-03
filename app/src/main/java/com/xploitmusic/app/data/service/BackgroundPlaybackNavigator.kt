@@ -3,6 +3,7 @@ package com.xploitmusic.app.data.service
 import android.util.Log
 import com.xploitmusic.app.core.util.PlaybackLogManager
 import com.xploitmusic.app.core.util.Resource
+import com.xploitmusic.app.data.provider.resolvePlayableStreamUrl
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.repository.PlayerRepository
@@ -471,7 +472,15 @@ class BackgroundPlaybackNavigator @Inject constructor(
                 if (NetworkErrorClassifier.isNetworkError(null, msg)) {
                     ResolveResult.NetworkError(null, msg)
                 } else {
-                    ResolveResult.Unplayable(msg)
+                    // Restricción de edad: sin esto el servicio saltaría en
+                    // segundo plano canciones que el reproductor con UI sí
+                    // reproduce vía versión alternativa.
+                    val alternative = streamRepository.resolvePlayableStreamUrl(song, result)
+                    if (!alternative.isNullOrBlank()) {
+                        ResolveResult.Success(alternative)
+                    } else {
+                        ResolveResult.Unplayable(msg)
+                    }
                 }
             }
         } catch (cancelled: CancellationException) {

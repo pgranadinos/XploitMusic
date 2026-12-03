@@ -2,6 +2,7 @@ package com.xploitmusic.app.core.di
 
 import android.util.Log
 import com.xploitmusic.app.BuildConfig
+import com.xploitmusic.app.core.network.JsonContentGuardInterceptor
 import com.xploitmusic.app.core.network.NetworkErrorInterceptor
 import com.xploitmusic.app.core.network.PipedMirrorInterceptor
 import com.xploitmusic.app.core.network.RequestIdInterceptor
@@ -62,10 +63,13 @@ object NetworkModule {
             candidate = BuildConfig.BFF_BASE_URL,
             fallback = DEFAULT_PIPED_BASE_URL
         )
+        val bffClient = okHttpClient.newBuilder()
+            .addInterceptor(JsonContentGuardInterceptor("XPLOIT_BFF"))
+            .build()
 
         return Retrofit.Builder()
             .baseUrl(baseUrl)
-            .client(okHttpClient)
+            .client(bffClient)
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(XploitBffApi::class.java)
@@ -124,9 +128,13 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideInvidiousApi(okHttpClient: OkHttpClient): InvidiousApi {
+        val invidiousClient = okHttpClient.newBuilder()
+            .addInterceptor(JsonContentGuardInterceptor("INVIDIOUS"))
+            .build()
+
         return Retrofit.Builder()
             .baseUrl("https://invidious.projectsegfau.lt/")
-            .client(okHttpClient)
+            .client(invidiousClient)
             .addConverterFactory(GsonConverterFactory.create())
             .build()
             .create(InvidiousApi::class.java)

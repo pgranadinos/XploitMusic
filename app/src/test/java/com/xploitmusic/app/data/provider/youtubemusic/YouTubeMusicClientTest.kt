@@ -273,4 +273,134 @@ class YouTubeMusicClientTest {
             assertThat(e.message).isEqualTo("Test cancellation")
         }
     }
+
+    @Test
+    fun `searchSongs keeps relevant official results without a general retry`() = kotlinx.coroutines.runBlocking {
+        val searchBodies = mutableListOf<String>()
+        val client = YouTubeMusicClient(mockOkHttpClient { url, bodyJson ->
+            if (!url.contains("/youtubei/v1/search")) return@mockOkHttpClient htmlResponse()
+            searchBodies += bodyJson
+            jsonResponse(
+                searchResponse(
+                    searchItem("wonderwall", "Wonderwall", "Oasis", "MUSIC_VIDEO_TYPE_ATV")
+                )
+            )
+        })
+
+        val songs = client.searchSongs("wonderwall oasis")
+
+        assertThat(songs.map { it.id }).containsExactly("wonderwall")
+        assertThat(searchBodies).hasSize(1)
+        assertThat(searchBodies.single()).contains("\"params\"")
+    }
+
+    @Test
+    fun `searchSongs retries without params and accepts user uploads when official results do not match`() =
+        kotlinx.coroutines.runBlocking {
+            val searchBodies = mutableListOf<String>()
+            val client = YouTubeMusicClient(mockOkHttpClient { url, bodyJson ->
+                if (!url.contains("/youtubei/v1/search")) return@mockOkHttpClient htmlResponse()
+                searchBodies += bodyJson
+                if (bodyJson.contains("\"params\"")) {
+                    jsonResponse(
+                        searchResponse(
+                            searchItem("angel", "Angel", "Romeo Santos", "MUSIC_VIDEO_TYPE_ATV")
+                        )
+                    )
+                } else {
+                    jsonResponse(
+                        searchResponse(
+                            searchItem(
+                                "maravilla",
+                                "Arcangel - La Maravilla (Video Oficial)",
+                                "Arcangel",
+                                "MUSIC_VIDEO_TYPE_UGC"
+                            )
+                        )
+                    )
+                }
+            })
+
+            val songs = client.searchSongs("arcangel la maravilla")
+
+            assertThat(songs.map { it.id }).containsExactly("maravilla")
+            assertThat(searchBodies).hasSize(2)
+            assertThat(searchBodies.last()).doesNotContain("\"params\"")
+        }
+
+    @Test
+    fun `searchSongs retries without params when phase one only matches the artist`() =
+        kotlinx.coroutines.runBlocking {
+            // Caso real: la fase 1 devuelve el disco de Arcángel/Kastro, pero no
+            // "El León". Debe repetirse la búsqueda general y aceptar el vídeo.
+            val searchBodies = mutableListOf<String>()
+            val client = YouTubeMusicClient(mockOkHttpClient { url, bodyJson ->
+                if (!url.contains("/youtubei/v1/search")) return@mockOkHttpClient htmlResponse()
+                searchBodies += bodyJson
+                if (bodyJson.contains("\"params\"")) {
+                    jsonResponse(
+                        searchResponse(
+                            searchItem(
+                                "amenaza",
+                                "La Amenaza Lirical",
+                                "Arcángel, Kastro y Randy",
+                                "MUSIC_VIDEO_TYPE_ATV"
+                            )
+                        )
+                    )
+                } else {
+                    jsonResponse(
+                        searchResponse(
+                            searchItem(
+                                "leon",
+                                "10.Arcangel Ft Kastro - El León",
+                                "Musica de Álbum",
+                                "MUSIC_VIDEO_TYPE_UGC"
+                            )
+                        )
+                    )
+                }
+            })
+
+            val songs = client.searchSongs("Arcangel Kastro el leon")
+
+            assertThat(songs.map { it.id }).containsExactly("leon")
+            assertThat(searchBodies).hasSize(2)
+            assertThat(searchBodies.last()).doesNotContain("\"params\"")
+        }
+
+    private fun htmlResponse(): Response = Response.Builder()
+        .code(200)
+        .message("OK")
+        .protocol(Protocol.HTTP_1_1)
+        .request(okhttp3.Request.Builder().url("https://music.youtube.com/").build())
+        .body("<html></html>".toResponseBody("text/html".toMediaType()))
+        .build()
+
+    private fun searchResponse(vararg items: String): String =
+        """{"contents": [${items.joinToString(",")}]}"""
+
+    private fun searchItem(id: String, title: String, artist: String, videoType: String): String =
+        """
+        {"musicResponsiveListItemRenderer": {
+          "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "$title"}]}}},
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+              {"text": "$artist", "navigationEndpoint": {"browseEndpoint": {"browseId": "UCartist"}}},
+              {"text": " • "}, {"text": "3:00"}
+            ]}}}
+          ],
+          "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+            {"url": "https://img/cover", "width": 120, "height": 120}
+          ]}}},
+          "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {"musicPlayButtonRenderer": {
+            "playNavigationEndpoint": {"watchEndpoint": {
+              "videoId": "$id",
+              "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {
+                "musicVideoType": "$videoType"
+              }}
+            }}
+          }}}}
+        }}
+        """.trimIndent()
 }

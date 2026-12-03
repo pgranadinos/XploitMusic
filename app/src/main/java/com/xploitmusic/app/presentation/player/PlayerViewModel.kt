@@ -555,6 +555,13 @@ class PlayerViewModel @Inject constructor(
     private fun makeFriendlyError(raw: String): String {
         val lower = raw.lowercase()
         return when {
+            com.xploitmusic.app.domain.provider.ProviderError.isAgeRestricted(raw) ->
+                "Contenido restringido por edad. Saltando..."
+            lower.contains("non-json response") ||
+                lower.contains("malformed json") ||
+                lower.contains("json válido") ||
+                lower.contains("setlenient") ->
+                "Fuente no disponible. Probando otra..."
             lower.contains("sign in") || lower.contains("login") ||
                 lower.contains("bot") || lower.contains("captcha") ->
                 "Servidor ocupado. Saltando a la siguiente..."
@@ -887,7 +894,7 @@ class PlayerViewModel @Inject constructor(
         try {
             Log.d(TAG, "PlayerVM: Fetching stream URL for ${song.id}...")
             // Step 7: Retry with exponential backoff
-            when (val result = getStreamUrl(song.id)) {
+            when (val result = getStreamUrl(song)) {
                 is Resource.Success -> {
                     // GUARD: If a newer song started loading while we fetched, discard this result.
                     // Needed because OkHttp blocks the IO thread and can't be truly cancelled.
@@ -958,8 +965,9 @@ class PlayerViewModel @Inject constructor(
                         playbackLogManager.log("PLAYBACK", "WARN", "Error de red al extraer stream de '${song.title}'. Pausando en espera de conexión.")
                         scheduleDnsRetry(song, generation, savedPosition)
                     } else {
-                        _errorMessage.value = result.message ?: "Error al obtener audio. Saltando..."
-                        _playbackState.value = PlaybackState.Error(result.message ?: "Error")
+                        val friendly = makeFriendlyError(result.message.orEmpty())
+                        _errorMessage.value = friendly
+                        _playbackState.value = PlaybackState.Error(friendly)
                         analyticsLogger.logPlayError(song.id, result.message ?: "Error stream", 0L)
                         triggerAutoSkip()
                     }
@@ -1182,7 +1190,7 @@ class PlayerViewModel @Inject constructor(
             offlinePath != null -> offlinePath
             isLocal -> nextSong.streamUrl
             else -> {
-                when (val result = getStreamUrl(nextSong.id)) {
+                when (val result = getStreamUrl(nextSong)) {
                     is Resource.Success -> result.data
                     else -> null
                 }
@@ -1523,15 +1531,37 @@ class PlayerViewModel @Inject constructor(
     }
 
     // --- Helper function for Retry logic (Step 7) ---
-    private suspend fun getStreamUrl(songId: String): Resource<String> {
-        var result = getAudioStreamUseCase(songId)
-        
+    private suspend fun getStreamUrl(song: Song): Resource<String> {
+        var result = getAudioStreamUseCase(song.id)
+
+        // Contenido restringido por edad: reintentar no sirve, ningún cliente
+        // anónimo lo extrae. Se busca una subida alternativa del mismo tema.
+        if (result is Resource.Error &&
+            com.xploitmusic.app.domain.provider.ProviderError.isAgeRestricted(result.message)
+        ) {
+            Log.w(TAG, "PlayerVM: ⚠️ Age-restricted '${song.title}' — buscando versión alternativa")
+            val alternative = try {
+                streamRepository.getAlternativeStream(song)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "PlayerVM: búsqueda de alternativa falló: ${e.message}")
+                null
+            }
+            if (!alternative.isNullOrBlank()) {
+                Log.d(TAG, "PlayerVM: ✅ Versión alternativa encontrada para '${song.title}'")
+                return Resource.Success(alternative)
+            }
+            Log.w(TAG, "PlayerVM: ❌ Sin versión alternativa para '${song.title}'")
+            return result
+        }
+
         // Initial quick retry for minor network glitches
         if (result is Resource.Error) {
             delay(1000)
-            result = getAudioStreamUseCase(songId)
+            result = getAudioStreamUseCase(song.id)
         }
-        
+
         return result
     }
 }

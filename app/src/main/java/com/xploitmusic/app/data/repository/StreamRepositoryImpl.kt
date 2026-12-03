@@ -29,7 +29,8 @@ class StreamRepositoryImpl @Inject constructor(
     private val gateway: ProviderGateway,
     private val analyticsLogger: XploitAnalyticsLogger,
     private val youtubeMusicClient: YouTubeMusicClient,
-    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
+    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager,
+    private val alternativeStreamResolver: com.xploitmusic.app.data.provider.AlternativeStreamResolver
 ) : StreamRepository {
 
     companion object {
@@ -113,6 +114,19 @@ class StreamRepositoryImpl @Inject constructor(
 
     override fun invalidateStream(songId: String) {
         gateway.invalidateStream(songId)
+    }
+
+    override suspend fun getAlternativeStream(song: Song): String? {
+        val startTime = System.currentTimeMillis()
+        val url = alternativeStreamResolver.resolve(song)
+        playbackLogManager.log(
+            "STREAM",
+            if (url != null) "INFO" else "WARN",
+            "Alternative stream for songId=${song.id}: " +
+                (if (url != null) "found" else "not found") +
+                " (${System.currentTimeMillis() - startTime}ms)"
+        )
+        return url
     }
     
     override suspend fun getHomeFeed(): Resource<XploitHomeFeedResponse> {

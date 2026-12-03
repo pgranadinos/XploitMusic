@@ -68,4 +68,34 @@ class ProviderExecutorTest {
 
         assertThat(error).isInstanceOf(ProviderError.NetworkIssue::class.java)
     }
+
+    @Test
+    fun `AgeRestrictedContentException is mapped to AgeRestricted`() {
+        val error = mapToProviderError("LOCAL_YOUTUBE", AgeRestrictedContentException())
+
+        assertThat(error).isInstanceOf(ProviderError.AgeRestricted::class.java)
+        assertThat(ProviderError.isAgeRestricted(error.message)).isTrue()
+    }
+
+    @Test
+    fun `wrapped AgeRestrictedContentException is mapped to AgeRestricted`() {
+        val wrapped = IOException("extraction failed", AgeRestrictedContentException())
+        val error = mapToProviderError("LOCAL_YOUTUBE", wrapped)
+
+        assertThat(error).isInstanceOf(ProviderError.AgeRestricted::class.java)
+    }
+
+    @Test
+    fun `executeWithRetry does not retry age restricted content`() = runTest {
+        var calls = 0
+        val result = executeWithRetry<String>("LOCAL_YOUTUBE", maxRetries = 3) {
+            calls++
+            throw AgeRestrictedContentException()
+        }
+
+        assertThat(calls).isEqualTo(1)
+        assertThat(result.exceptionOrNull()).isInstanceOf(ProviderError.AgeRestricted::class.java)
+    }
+
+    private class AgeRestrictedContentException : Exception("This video is age restricted")
 }
