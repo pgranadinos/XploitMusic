@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.util.Log
 import android.view.View
@@ -30,18 +31,22 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface SharePreferencesEntryPoint {
     fun shareSettings(): ShareSettings
     fun themeSettings(): ThemeSettings
+    fun shareAudioResolver(): ShareAudioResolver
+    fun storyClipExporter(): StoryClipExporter
 }
 
 fun buildShareText(song: Song): String {
@@ -57,63 +62,299 @@ private fun ShareCardContent(song: Song, isArena: Boolean, coverBitmap: Bitmap?,
 
 object ShareHelper {
     private val helperScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val shareInFlight = AtomicBoolean(false)
 
     fun shareSong(
         context: Context,
         song: Song,
         lyricSnippet: String? = null,
+        startPositionMs: Long = 0L,
+        onStatus: (String) -> Unit = {},
         onAudioTodo: () -> Unit = {}
     ) {
+        // A second tap while the clip is being prepared must not start another download/export.
+        if (!shareInFlight.compareAndSet(false, true)) {
+            onStatus("Ya se está preparando el clip…")
+            return
+        }
+
         helperScope.launch(Dispatchers.Main) {
             try {
                 val entryPoint = EntryPointAccessors.fromApplication(
                     context.applicationContext,
                     SharePreferencesEntryPoint::class.java
                 )
-                val shareMode = entryPoint.shareSettings().shareMode.first()
+                val shareMode = entryPoint.shareSettings().readShareMode()
                 val isArena = entryPoint.themeSettings().themeMode.first() == AppTheme.ARENA
+                var renderedCard: File? = null
 
                 if (shareMode == ShareMode.AUDIO) {
-                    // TODO: AudioShareManager
+                    onStatus("Preparando audio…")
                     onAudioTodo()
-                }
 
-                var loadedBitmap: Bitmap? = null
-                if (!song.thumbnailUrl.isNullOrBlank()) {
-                    val request = ImageRequest.Builder(context)
-                        .data(song.thumbnailUrl)
-                        .allowHardware(false)
-                        .build()
-                    val result = withTimeoutOrNull(3000L) {
-                        context.imageLoader.execute(request)
+                    val clipDurationSeconds = entryPoint.shareSettings().readClipDurationSeconds()
+                    val clipDurationMs = clipDurationSeconds * 1000L
+                    val songDurationMs = song.durationSeconds * 1000L
+
+                    val clipWindow = computeClipWindow(startPositionMs, songDurationMs, clipDurationMs)
+
+                    // The card does not depend on the audio: render it while the audio is resolved.
+                    val cardDeferred = async {
+                        renderShareCardBitmap(
+                            context = context,
+                            song = song,
+                            isArena = isArena,
+                            coverBitmap = loadCoverBitmap(context, song),
+                            lyricSnippet = lyricSnippet
+                        )
                     }
-                    if (result is SuccessResult) {
-                        loadedBitmap = (result.drawable as? BitmapDrawable)?.bitmap
+
+                    val startedAt = System.currentTimeMillis()
+                    var lastAudioPercent = -1
+                    val audioResult = withTimeoutOrNull(45_000L) {
+                        entryPoint.shareAudioResolver().resolve(song) { percent ->
+                            if (percent == 100) {
+                                onStatus("Audio listo")
+                            } else if (percent >= lastAudioPercent + 20) {
+                                lastAudioPercent = percent
+                                onStatus("Descargando audio… $percent %")
+                            }
+                        }
+                    } ?: Result.failure(IllegalStateException("Audio resolution timed out"))
+                    Log.d(
+                        "ShareHelper",
+                        "AUDIO: window=$clipWindow song=${songDurationMs}ms clip=${clipDurationMs}ms " +
+                            "audioOk=${audioResult.isSuccess} " +
+                            "source=${audioResult.getOrNull()?.file?.absolutePath} " +
+                            "mime=${audioResult.getOrNull()?.mime} " +
+                            "error=${audioResult.exceptionOrNull()?.message} " +
+                            "(${System.currentTimeMillis() - startedAt}ms)"
+                    )
+
+                    if (audioResult.isSuccess && clipWindow != null) {
+                        val audioSource = audioResult.getOrThrow()
+                        val cardFile = cardDeferred.await()
+                        renderedCard = cardFile
+
+                        val isAac = audioSource.mime.contains("mp4", ignoreCase = true) ||
+                            audioSource.mime.contains("aac", ignoreCase = true)
+                        val exportType = decideExportType(hasAudio = true, isAac = isAac, isEncoderAvailable = true)
+                        Log.d("ShareHelper", "AUDIO: exportType=$exportType isAac=$isAac")
+
+                        if (exportType == ShareExportType.VIDEO) {
+                            val cachedVideo = cachedVideoFile(context, song, isArena, clipWindow, lyricSnippet)
+                            if (cachedVideo.exists() && cachedVideo.length() > 0L) {
+                                Log.d(
+                                    "ShareHelper",
+                                    "AUDIO: reusing ${cachedVideo.name} (${cachedVideo.length()} bytes)"
+                                )
+                                onStatus("Compartiendo video…")
+                                shareVideo(context, song, cachedVideo)
+                                return@launch
+                            }
+                            onStatus("Generando video…")
+                        }
+                        if (exportType == ShareExportType.VIDEO &&
+                            exportVideo(
+                                context = context,
+                                entryPoint = entryPoint,
+                                song = song,
+                                cardFile = cardFile,
+                                audioSource = audioSource,
+                                clipWindow = clipWindow,
+                                isArena = isArena,
+                                lyricSnippet = lyricSnippet,
+                                onStatus = onStatus
+                            )
+                        ) {
+                            return@launch
+                        }
+
+                        onStatus("Compartiendo tarjeta y audio…")
+                        shareCardWithAudio(context, song, cardFile, audioSource.file)
+                        return@launch
                     }
+
+                    renderedCard = cardDeferred.await()
+                    onStatus("No se pudo preparar el audio. Compartiendo portada…")
                 }
 
-                val bitmapFile = renderShareCardBitmap(context, song, isArena, loadedBitmap, lyricSnippet)
-
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    bitmapFile
-                )
-
-                val text = buildShareText(song)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_TEXT, text)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                val chooser = Intent.createChooser(intent, "Compartir canción")
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(chooser)
+                // Default COVER mode or fallback PNG share flow
+                val bitmapFile = renderedCard
+                    ?: renderShareCardBitmap(
+                        context = context,
+                        song = song,
+                        isArena = isArena,
+                        coverBitmap = loadCoverBitmap(context, song),
+                        lyricSnippet = lyricSnippet
+                    )
+                shareCoverCard(context, song, bitmapFile)
             } catch (e: Exception) {
                 Log.e("ShareHelper", "Error sharing song: ${e.message}", e)
+                onStatus("Error al compartir canción")
+            } finally {
+                shareInFlight.set(false)
             }
         }
+    }
+
+    private suspend fun loadCoverBitmap(context: Context, song: Song): Bitmap? {
+        if (song.thumbnailUrl.isNullOrBlank()) return null
+        val request = ImageRequest.Builder(context)
+            .data(song.thumbnailUrl)
+            .allowHardware(false)
+            .build()
+        val result = withTimeoutOrNull(3000L) {
+            context.imageLoader.execute(request)
+        }
+        return if (result is SuccessResult) (result.drawable as? BitmapDrawable)?.bitmap else null
+    }
+
+    /**
+     * Exports the story clip and shares it as video/mp4.
+     * Returns false when the export could not be produced so the caller can fall back.
+     */
+    private suspend fun exportVideo(
+        context: Context,
+        entryPoint: SharePreferencesEntryPoint,
+        song: Song,
+        cardFile: File,
+        audioSource: AudioSource,
+        clipWindow: LongRange,
+        isArena: Boolean,
+        lyricSnippet: String?,
+        onStatus: (String) -> Unit
+    ): Boolean {
+        val mp4File = cachedVideoFile(context, song, isArena, clipWindow, lyricSnippet)
+        // Export to a temporary name so a cancelled export can never be reused as a valid cache entry.
+        val tempFile = File(mp4File.parentFile, "${mp4File.name}.part")
+        if (tempFile.exists()) tempFile.delete()
+
+        val coverBmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(cardFile.absolutePath) }
+        if (coverBmp == null) {
+            Log.w("ShareHelper", "AUDIO: could not decode the rendered card at ${cardFile.absolutePath}")
+            return false
+        }
+        Log.d(
+            "ShareHelper",
+            "AUDIO: exporting ${clipWindow.first}..${clipWindow.last} from ${audioSource.file.absolutePath} " +
+                "(${audioSource.mime}) to ${mp4File.name}"
+        )
+
+        var lastExportPercent = -1
+        val exportResult = try {
+            withTimeoutOrNull(30_000L) {
+                entryPoint.storyClipExporter().export(
+                    cover = coverBmp,
+                    audioFile = audioSource.file,
+                    audioMime = audioSource.mime,
+                    clipStartMs = clipWindow.first,
+                    clipDurationMs = clipWindow.last - clipWindow.first,
+                    outputFile = tempFile,
+                    onProgress = { percent ->
+                        if (percent >= lastExportPercent + 10) {
+                            lastExportPercent = percent
+                            onStatus("Generando video… $percent %")
+                        }
+                    }
+                )
+            } ?: Result.failure(IllegalStateException("Story clip export timed out"))
+        } finally {
+            coverBmp.recycle()
+        }
+        Log.d(
+            "ShareHelper",
+            "AUDIO: export finished ok=${exportResult.isSuccess} " +
+                "size=${if (tempFile.exists()) tempFile.length() else 0} " +
+                "error=${exportResult.exceptionOrNull()?.message}"
+        )
+
+        if (exportResult.isFailure) {
+            Log.w("ShareHelper", "Story clip export failed: ${exportResult.exceptionOrNull()?.message}")
+            tempFile.delete()
+            return false
+        }
+
+        if (mp4File.exists()) mp4File.delete()
+        if (!tempFile.renameTo(mp4File)) {
+            tempFile.delete()
+            return false
+        }
+
+        shareVideo(context, song, mp4File)
+        return true
+    }
+
+    private fun cachedVideoFile(
+        context: Context,
+        song: Song,
+        isArena: Boolean,
+        clipWindow: LongRange,
+        lyricSnippet: String?
+    ): File = File(
+        getShareCacheDir(context),
+        buildVideoCacheName(
+            songId = song.id,
+            isArena = isArena,
+            clipStartMs = clipWindow.first,
+            clipDurationMs = clipWindow.last - clipWindow.first,
+            lyricSnippet = lyricSnippet
+        )
+    )
+
+    private fun shareVideo(context: Context, song: Song, videoFile: File) {
+        val videoUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            videoFile
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, videoUri)
+            putExtra(Intent.EXTRA_TEXT, buildShareText(song))
+            clipData = android.content.ClipData.newUri(context.contentResolver, "share", videoUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Compartir canción")
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+    }
+
+    private fun shareCardWithAudio(context: Context, song: Song, cardFile: File, audioFile: File) {
+        val imageUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cardFile)
+        val audioUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", audioFile)
+        val uris = arrayListOf(imageUri, audioUri)
+
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_TEXT, buildShareText(song))
+            clipData = android.content.ClipData.newUri(context.contentResolver, "share", imageUri).apply {
+                addItem(android.content.ClipData.Item(audioUri))
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Compartir canción")
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
+    }
+
+    private fun shareCoverCard(context: Context, song: Song, bitmapFile: File) {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            bitmapFile
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TEXT, buildShareText(song))
+            clipData = android.content.ClipData.newUri(context.contentResolver, "share", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "Compartir canción")
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(chooser)
     }
 
     private suspend fun renderShareCardBitmap(
@@ -123,12 +364,7 @@ object ShareHelper {
         coverBitmap: Bitmap?,
         lyricSnippet: String?
     ): File = withContext(Dispatchers.IO) {
-        val shareDir = File(context.cacheDir, "share")
-        if (shareDir.exists()) {
-            shareDir.listFiles()?.forEach { it.delete() }
-        } else {
-            shareDir.mkdirs()
-        }
+        val shareDir = getShareCacheDir(context)
         val bitmapFile = File(shareDir, "share_${System.currentTimeMillis()}.png")
 
         withContext(Dispatchers.Main) {
@@ -183,6 +419,22 @@ object ShareHelper {
             }
         }
         bitmapFile
+    }
+
+    private fun getShareCacheDir(context: Context): File {
+        val dir = File(context.cacheDir, "share")
+        if (dir.exists()) {
+            val now = System.currentTimeMillis()
+            val expiryMs = 60 * 60 * 1000L // 60 minutes
+            dir.listFiles()?.forEach { file ->
+                if (now - file.lastModified() > expiryMs) {
+                    file.delete()
+                }
+            }
+        } else {
+            dir.mkdirs()
+        }
+        return dir
     }
 
     private fun findActivity(context: Context): Activity? {

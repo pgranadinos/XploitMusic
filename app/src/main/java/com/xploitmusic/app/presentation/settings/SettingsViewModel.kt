@@ -35,6 +35,8 @@ class SettingsViewModel @Inject constructor(
 
     val shareMode: StateFlow<ShareMode> = shareSettings.shareMode
 
+    val shareClipSeconds: StateFlow<Int> = shareSettings.clipDurationSeconds
+
     val storageUsedFormatted: StateFlow<String> = offlineManager.getStorageUsed()
         .map { bytes -> formatStorageSize(bytes) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "0 MB")
@@ -52,6 +54,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setShareMode(mode: ShareMode) {
         shareSettings.setShareMode(mode)
+    }
+
+    fun setShareClipSeconds(seconds: Int) {
+        shareSettings.setClipDuration(seconds)
     }
 
     fun clearAllDownloads() {

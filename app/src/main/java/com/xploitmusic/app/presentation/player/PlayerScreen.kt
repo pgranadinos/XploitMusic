@@ -243,7 +243,14 @@ fun PlayerScreen(
                                 ShareHelper.shareSong(
                                     context = context,
                                     song = song,
-                                    lyricSnippet = activeLyricText
+                                    lyricSnippet = activeLyricText,
+                                    startPositionMs = viewModel.currentPosition.value,
+                                    onStatus = { message ->
+                                        coroutineScope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar(message)
+                                        }
+                                    }
                                 )
                             }
                         )
@@ -292,7 +299,14 @@ fun PlayerScreen(
                             ShareHelper.shareSong(
                                 context = context,
                                 song = song,
-                                lyricSnippet = activeLyricText
+                                lyricSnippet = activeLyricText,
+                                startPositionMs = viewModel.currentPosition.value,
+                                onStatus = { message ->
+                                    coroutineScope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(message)
+                                    }
+                                }
                             )
                         }
                     )

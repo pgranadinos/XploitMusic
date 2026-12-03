@@ -2,6 +2,7 @@ package com.xploitmusic.app.data.local
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.google.common.truth.Truth.assertThat
 import com.xploitmusic.app.domain.repository.ShareMode
@@ -88,5 +89,37 @@ class DataStoreShareSettingsTest {
         runCurrent()
 
         assertThat(settings.shareMode.first()).isEqualTo(ShareMode.COVER)
+    }
+
+    @Test
+    fun `readShareMode returns the saved value on a cold read`() = runTest(testDispatcher) {
+        val testFile = temporaryFolder.newFile("test_share_4.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { testFile }
+        )
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("share_mode")] = ShareMode.AUDIO.value
+        }
+
+        val settings = DataStoreShareSettings(dataStore)
+
+        assertThat(settings.readShareMode()).isEqualTo(ShareMode.AUDIO)
+    }
+
+    @Test
+    fun `readClipDurationSeconds returns the saved value on a cold read`() = runTest(testDispatcher) {
+        val testFile = temporaryFolder.newFile("test_share_5.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { testFile }
+        )
+        dataStore.edit { prefs ->
+            prefs[intPreferencesKey("share_clip_seconds")] = 30
+        }
+
+        val settings = DataStoreShareSettings(dataStore)
+
+        assertThat(settings.readClipDurationSeconds()).isEqualTo(30)
     }
 }

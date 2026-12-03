@@ -131,13 +131,6 @@ fun ShareCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "X",
-                    style = MaterialTheme.typography.headlineLarge,
-                    fontWeight = FontWeight.Black,
-                    color = primary
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
                     text = "XploitMusic",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
