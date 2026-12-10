@@ -4,6 +4,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
+import com.xploitmusic.app.core.playback.PlaybackCacheIndex
+import com.xploitmusic.app.core.playback.TrackCacheWriter
+import com.xploitmusic.app.core.playback.playbackCacheUriFor
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.local.entity.PlaylistEntity
 import com.xploitmusic.app.domain.repository.PlaylistRepository
@@ -56,7 +59,9 @@ class PlayerViewModel @Inject constructor(
     private val queueManager: QueueManager,
     private val offlineManager: OfflineManager,
     private val analyticsLogger: XploitAnalyticsLogger,
-    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
+    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager,
+    private val trackCacheWriter: TrackCacheWriter = com.xploitmusic.app.core.playback.NoOpTrackCacheWriter,
+    private val playbackCacheIndex: PlaybackCacheIndex = PlaybackCacheIndex()
 ) : ViewModel(), SkipHandler.Delegate {
 
     // ── Step 1: Explicit Playback State Machine ──
@@ -174,6 +179,12 @@ class PlayerViewModel @Inject constructor(
             dnsRetryJob = null
             playInternal(song, generation, isRetry = true)
         }
+    }
+
+    private fun isFullyCached(songId: String): Boolean = try {
+        trackCacheWriter.isFullyCached(songId)
+    } catch (_: Exception) {
+        false
     }
 
     private fun getValidSavedPosition(song: Song, rawPos: Long): Long? {
@@ -846,6 +857,39 @@ class PlayerViewModel @Inject constructor(
                 try { favoritesRepository.recordPlay(song) } catch (_: Exception) {}
             }
             return
+        }
+
+        // ── MANUAL OFFLINE PLAYBACK FROM THE PRELOAD CACHE ──
+        // Only a fully cached track may start with no network. A track cached
+        // before the URL index existed uses a synthetic cache-only URI.
+        if (playbackLogManager.currentNetworkType.value == "Sin red" && isFullyCached(song.id)) {
+            val cachedUri = playbackCacheIndex.urlFor(song.id)?.takeIf { it.isNotBlank() }
+                ?: playbackCacheUriFor(song.id)
+            try {
+                playbackLogManager.log("PRECARGA", "INFO", "Reproduciendo desde caché sin red: '${song.title}'")
+                recordSongInPlayer(song)
+                playerRepository.prepare(cachedUri, song)
+                playerRepository.play()
+                _ignoringTransition = false
+                _playbackState.value = PlaybackState.Playing(song, 0L)
+                _errorMessage.value = null
+                analyticsLogger.logPlaySuccess(song.id, 0L)
+                resetAutoSkipCounter()
+                viewModelScope.launch {
+                    try { favoritesRepository.recordPlay(song) } catch (_: Exception) {}
+                }
+                viewModelScope.launch { replenishAutoplayQueue(song) }
+                return
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                _ignoringTransition = false
+                throw cancelled
+            } catch (e: Exception) {
+                Log.w(TAG, "PlayerVM: cached offline playback failed for '${song.title}': ${e.message}")
+                _ignoringTransition = false
+                _errorMessage.value = "No disponible sin conexión"
+                _playbackState.value = PlaybackState.Error("No disponible sin conexión")
+                return
+            }
         }
 
         // ── ONLINE SONG: Pause without auto-skipping if network is completely disconnected ──

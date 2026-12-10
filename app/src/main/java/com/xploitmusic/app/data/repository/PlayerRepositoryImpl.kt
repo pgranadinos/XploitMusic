@@ -12,6 +12,8 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.xploitmusic.app.data.service.XploitMediaService
 import com.xploitmusic.app.data.service.OfflineAwareMediaSourceFactory
+import com.xploitmusic.app.core.playback.PlaybackCacheIndex
+import com.xploitmusic.app.core.playback.playbackCacheKeyFor
 import com.xploitmusic.app.core.media.toMediaMetadata
 import com.xploitmusic.app.core.media.toSongOrNull
 import com.xploitmusic.app.domain.model.Song
@@ -46,7 +48,8 @@ import kotlin.coroutines.resume
 class PlayerRepositoryImpl @Inject constructor(
     @ApplicationContext private val context: Context,
     private val offlineMediaFactory: OfflineAwareMediaSourceFactory,
-    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
+    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager,
+    private val playbackCacheIndex: PlaybackCacheIndex
 ) : PlayerRepository {
 
     companion object {
@@ -85,12 +88,16 @@ class PlayerRepositoryImpl @Inject constructor(
      */
     private suspend fun buildMediaItem(url: String, song: Song): MediaItem {
         val resolvedUri = offlineMediaFactory.resolveUri(song.id, url)
-        
-        return MediaItem.Builder()
+        // Remember remote URLs so a fully cached song can be re-prepared offline.
+        playbackCacheIndex.record(song.id, resolvedUri.toString())
+
+        val builder = MediaItem.Builder()
             .setUri(resolvedUri.toString())
             .setMediaId(song.id)
             .setMediaMetadata(song.toMediaMetadata())
-            .build()
+        // Cache keyed by song id: a refreshed URL reuses the cached bytes.
+        playbackCacheKeyFor(song.id, resolvedUri.scheme)?.let(builder::setCustomCacheKey)
+        return builder.build()
     }
 
     /**

@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -292,6 +293,7 @@ class XploitMediaService : MediaLibraryService() {
     @Inject lateinit var sessionStore: PlaybackSessionStore
     @Inject lateinit var resumptionResolver: PlaybackResumptionResolver
     @Inject lateinit var backgroundPlaybackNavigator: BackgroundPlaybackNavigator
+    @Inject lateinit var upcomingTrackPreloader: UpcomingTrackPreloader
     private var restoreJob: Job? = null
     private var resumeFuture: SettableFuture<MediaSession.MediaItemsWithStartPosition>? = null
     private var resumeJob: Job? = null
@@ -308,6 +310,7 @@ class XploitMediaService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             saveSession()
             maybePrefetchNextTrack()
+            upcomingTrackPreloader.onPlaybackChanged(player.currentMediaItem?.mediaId)
             if (showingResumeNotification &&
                 (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)) {
                 showingResumeNotification = false
@@ -442,6 +445,7 @@ class XploitMediaService : MediaLibraryService() {
         }
     }
 
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     override fun onCreate() {
         super.onCreate()
         notificationProvider = XploitMediaNotificationProvider(this) { sessionClosed }
@@ -517,6 +521,17 @@ class XploitMediaService : MediaLibraryService() {
             }
         })
         restoreJob = serviceScope.launch { restoreSession() }
+        // Retry the preload window once connectivity is back, even if the
+        // ViewModel is gone.
+        serviceScope.launch {
+            playbackLogManager.networkEvents
+                .debounce(2_500L)
+                .collect { networkType ->
+                    if (networkType != "Sin red") {
+                        upcomingTrackPreloader.onNetworkRestored()
+                    }
+                }
+        }
         serviceScope.launch {
             while (true) {
                 delay(5_000L)

@@ -1,5 +1,9 @@
 package com.xploitmusic.app.data.service
 
+import com.xploitmusic.app.core.playback.PLAYBACK_CACHE_UNAVAILABLE_MESSAGE
+import com.xploitmusic.app.core.playback.PlaybackCacheIndex
+import com.xploitmusic.app.core.playback.TrackCacheWriter
+import com.xploitmusic.app.core.playback.playbackCacheUriFor
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.data.repository.QueueManagerImpl
@@ -42,6 +46,8 @@ class BackgroundPlaybackNavigatorTest {
     private lateinit var offlineManager: OfflineManager
     private lateinit var queueManager: QueueManagerImpl
     private lateinit var mockLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
+    private lateinit var trackCacheWriter: TrackCacheWriter
+    private lateinit var cacheIndex: PlaybackCacheIndex
     private lateinit var navigator: BackgroundPlaybackNavigator
 
     private fun song(id: String) = Song(id, "Song $id", "Artist", "", 180L)
@@ -58,6 +64,9 @@ class BackgroundPlaybackNavigatorTest {
         offlineManager = mockk()
         queueManager = QueueManagerImpl()
         mockLogManager = mockk(relaxed = true)
+        trackCacheWriter = mockk(relaxed = true)
+        cacheIndex = PlaybackCacheIndex()
+        every { trackCacheWriter.isFullyCached(any()) } returns false
         navigator = BackgroundPlaybackNavigator(
             playerRepository,
             queueManager,
@@ -65,7 +74,9 @@ class BackgroundPlaybackNavigatorTest {
             getAudioStream,
             streamRepository,
             offlineManager,
-            mockLogManager
+            mockLogManager,
+            trackCacheWriter,
+            cacheIndex
         )
         coEvery { offlineManager.getOfflineFilePath(any()) } returns null
     }
@@ -362,5 +373,44 @@ class BackgroundPlaybackNavigatorTest {
 
         coVerify(exactly = 1) { streamRepository.getRelatedSongs("1") }
         assertThat(queueManager.currentTrack.value).isEqualTo(related)
+    }
+
+    @Test
+    fun `span expulsado sin red no abre url falsa y salta a la siguiente`() = runTest {
+        val first = song("1")
+        val expired = song("2")
+        val next = song("3")
+        queueManager.setQueue(listOf(first, expired, next), 0)
+        every { trackCacheWriter.isFullyCached("2") } returns true
+        coEvery { getAudioStream("2") } returns Resource.Error("Sin conexión a internet")
+        coEvery { getAudioStream("3") } returns Resource.Success("https://audio/3")
+        coEvery { playerRepository.awaitPlaybackStarted("2") } throws PlaybackException(
+            PLAYBACK_CACHE_UNAVAILABLE_MESSAGE,
+            null,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+        )
+
+        navigator.navigateNext()
+
+        assertThat(queueManager.currentTrack.value).isEqualTo(next)
+        coVerify(exactly = 0) { getAudioStream("2") }
+        coVerify(exactly = 1) { playerRepository.prepare(playbackCacheUriFor("2"), expired) }
+        coVerify(exactly = 1) { playerRepository.prepare("https://audio/3", next) }
+        verify { mockLogManager.log("NAVEGACION", "WARN", "$PLAYBACK_CACHE_UNAVAILABLE_MESSAGE: 'Song 2'") }
+    }
+
+    @Test
+    fun `pista cacheada antes del fix sin url registrada reproduce desde cache`() = runTest {
+        val first = song("1")
+        val cached = song("2")
+        queueManager.setQueue(listOf(first, cached), 0)
+        every { trackCacheWriter.isFullyCached("2") } returns true
+
+        navigator.navigateNext()
+
+        assertThat(queueManager.currentTrack.value).isEqualTo(cached)
+        coVerify(exactly = 0) { getAudioStream("2") }
+        coVerify(exactly = 1) { playerRepository.prepare(playbackCacheUriFor("2"), cached) }
+        coVerify(exactly = 1) { playerRepository.play() }
     }
 }

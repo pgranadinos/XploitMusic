@@ -1,6 +1,10 @@
 package com.xploitmusic.app.data.service
 
 import android.util.Log
+import com.xploitmusic.app.core.playback.PLAYBACK_CACHE_UNAVAILABLE_MESSAGE
+import com.xploitmusic.app.core.playback.PlaybackCacheIndex
+import com.xploitmusic.app.core.playback.TrackCacheWriter
+import com.xploitmusic.app.core.playback.playbackCacheUriFor
 import com.xploitmusic.app.core.util.PlaybackLogManager
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.repository.OfflineManager
@@ -46,7 +50,9 @@ class BackgroundPlaybackNavigator @Inject constructor(
     private val getAudioStreamUseCase: GetAudioStreamUseCase,
     private val streamRepository: StreamRepository,
     private val offlineManager: OfflineManager,
-    private val playbackLogManager: PlaybackLogManager
+    private val playbackLogManager: PlaybackLogManager,
+    private val trackCacheWriter: TrackCacheWriter,
+    private val playbackCacheIndex: PlaybackCacheIndex
 ) {
     companion object {
         private const val TAG = "XploitDebug"
@@ -290,6 +296,17 @@ class BackgroundPlaybackNavigator @Inject constructor(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
+                        if (isCacheUnavailable(error)) {
+                            // The span was evicted between the cache check and
+                            // playback. The synthetic URI is cache-only, so
+                            // there was no DNS lookup; skip to the next track.
+                            playbackLogManager.log(
+                                "NAVEGACION",
+                                "WARN",
+                                "$PLAYBACK_CACHE_UNAVAILABLE_MESSAGE: '${nextSong.title}'"
+                            )
+                            return@repeat
+                        }
                         val errMsg = error.message.orEmpty()
                         if (errMsg.contains("La canción cambió durante la carga")) {
                             playbackLogManager.log("PAUSA", "WARN", "origen=omitida-cambio-de-cancion")
@@ -426,6 +443,10 @@ class BackgroundPlaybackNavigator @Inject constructor(
     }
 
     private suspend fun resolveSource(song: Song): ResolveResult {
+        // Prefer the preloaded bytes: with no network the prefetch may be
+        // hung, and the cached track can start immediately.
+        cachedSource(song)?.let { return it }
+
         val prefetched = prefetchedSources.remove(song.id)
         if (prefetched != null) {
             try {
@@ -442,6 +463,43 @@ class BackgroundPlaybackNavigator @Inject constructor(
             }
         }
         return resolveSourceUncached(song)
+    }
+
+    /**
+     * A fully preloaded track needs no network: the cache holds the whole file
+     * under the stable song key. When the remote URL was never indexed (a
+     * track cached before the fix), a synthetic cache-only URI lets Media3
+     * re-prepare it without resolving a host.
+     */
+    private fun cachedSource(song: Song): ResolveResult.Success? {
+        val fullyCached = try {
+            trackCacheWriter.isFullyCached(song.id)
+        } catch (_: Exception) {
+            false
+        }
+        if (!fullyCached) return null
+        val cachedUrl = playbackCacheIndex.urlFor(song.id)?.takeIf { it.isNotBlank() }
+            ?: playbackCacheUriFor(song.id)
+        playbackLogManager.log(
+            "PRECARGA",
+            "INFO",
+            if (playbackLogManager.currentNetworkType.value == "Sin red")
+                "Reproduciendo desde caché: '${song.title}'"
+            else
+                "Desde caché (online): '${song.title}'"
+        )
+        return ResolveResult.Success(cachedUrl)
+    }
+
+    private fun isCacheUnavailable(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        while (cause != null) {
+            if (cause.message?.contains(PLAYBACK_CACHE_UNAVAILABLE_MESSAGE, ignoreCase = true) == true) {
+                return true
+            }
+            cause = cause.cause
+        }
+        return false
     }
 
     private suspend fun resolveSourceUncached(song: Song): ResolveResult {
