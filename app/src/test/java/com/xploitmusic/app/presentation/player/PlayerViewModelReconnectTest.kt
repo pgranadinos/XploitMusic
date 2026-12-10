@@ -592,4 +592,180 @@ class PlayerViewModelReconnectTest {
         coVerify(exactly = 0) { mockStreamRepo.getStreamInfo(any()) }
         coVerify(exactly = 0) { mockPlayerRepo.seekTo(any()) }
     }
+
+    // ── Reanudación con player ≠ vm (bug reportado en el teléfono) ──
+    // Deja el reproductor con la pista A cargada y el ViewModel con la pista B
+    // pendiente de reanudar (estado Error por falta de red).
+    private suspend fun TestScope.arrangePlayerOnAWithPendingB(): Pair<Song, Song> {
+        val songA = Song("song_player", "Player Song", "Artist", "", 100L, "http://audio/player")
+        val songB = Song("song_pending", "Pending Song", "Artist", "", 100L, "http://audio/pending")
+        currentPositionFlow.value = 12_000L
+        backgroundScope.launch { viewModel.currentPosition.collect {} }
+        networkTypeFlow.value = "Wi-Fi"
+        coEvery { mockStreamRepo.getStreamInfo("song_pending") } returns
+            Resource.Success("http://audio/pending_fresh")
+
+        // Cola con A y B para que findSongByMediaId("song_player") resuelva A.
+        viewModel.playSong(songB, listOf(songA, songB))
+        advanceTimeBy(1_000L); runCurrent()
+
+        // El reproductor se queda con A cargada (como al sonar desde caché).
+        coEvery { mockPlayerRepo.currentMediaId() } returns "song_player"
+
+        networkTypeFlow.value = "Sin red"
+        networkEventsFlow.emit("Sin red")
+        advanceTimeBy(2_500L); runCurrent()
+
+        // El usuario pide B sin red: queda pendiente en el ViewModel.
+        viewModel.playSong(songB, listOf(songA, songB))
+        runCurrent()
+        assertThat(viewModel.playbackState.value).isInstanceOf(PlaybackState.Error::class.java)
+
+        clearMocks(mockStreamRepo, answers = false)
+        clearMocks(mockPlayerRepo, answers = false)
+        every { mockPlayerRepo.isPlaying } returns isPlayingFlow
+        every { mockPlayerRepo.currentPosition } returns currentPositionFlow
+        coEvery { mockPlayerRepo.currentMediaId() } returns "song_player"
+        coEvery { mockStreamRepo.getStreamInfo("song_pending") } returns
+            Resource.Success("http://audio/pending_fresh")
+        return songA to songB
+    }
+
+    @Test
+    fun `T1 - reanuda la cancion pendiente aunque el player tenga otra cargada`() = runTest(testDispatcher) {
+        val (songA, songB) = arrangePlayerOnAWithPendingB()
+
+        networkTypeFlow.value = "Wi-Fi"
+        networkEventsFlow.emit("Wi-Fi")
+        advanceTimeBy(2_500L); runCurrent()
+        advanceTimeBy(1_000L); runCurrent()
+
+        coVerify(exactly = 1) { mockPlayerRepo.prepare("http://audio/pending_fresh", songB) }
+        coVerify(exactly = 1) { mockPlayerRepo.seekTo(12_000L) }
+        coVerify(exactly = 1) { mockPlayerRepo.play() }
+        coVerify(exactly = 0) { mockPlayerRepo.prepare(any(), songA) }
+    }
+
+    @Test
+    fun `T2 - un segundo evento de red no vuelve a reanudar la cancion pendiente`() = runTest(testDispatcher) {
+        val (_, songB) = arrangePlayerOnAWithPendingB()
+
+        networkTypeFlow.value = "Wi-Fi"
+        networkEventsFlow.emit("Wi-Fi")
+        advanceTimeBy(2_500L); runCurrent()
+        advanceTimeBy(1_000L); runCurrent()
+
+        coVerify(exactly = 1) { mockPlayerRepo.prepare(any(), songB) }
+        coVerify(exactly = 1) { mockStreamRepo.getStreamInfo("song_pending") }
+
+        networkTypeFlow.value = "Datos móviles"
+        networkEventsFlow.emit("Datos móviles")
+        advanceTimeBy(2_500L); runCurrent()
+        advanceTimeBy(1_000L); runCurrent()
+
+        coVerify(exactly = 1) { mockPlayerRepo.prepare(any(), songB) }
+        coVerify(exactly = 1) { mockStreamRepo.getStreamInfo("song_pending") }
+    }
+
+    @Test
+    fun `T3 - reproduccion activa con player y vm sincronizados no se reinicia al cambiar de red`() = runTest(testDispatcher) {
+        val song = Song("song_sync", "Sync Song", "Artist", "", 100L, "http://audio/sync")
+        coEvery { mockPlayerRepo.currentMediaId() } returns "song_sync"
+        networkTypeFlow.value = "Wi-Fi"
+        isPlayingFlow.value = true
+
+        viewModel.playSong(song, listOf(song))
+        advanceTimeBy(1_000L); runCurrent()
+        assertThat(viewModel.playbackState.value).isInstanceOf(PlaybackState.Playing::class.java)
+
+        clearMocks(mockStreamRepo, answers = false)
+        clearMocks(mockPlayerRepo, answers = false)
+        clearMocks(mockPlaybackLogManager, answers = false)
+        every { mockPlayerRepo.isPlaying } returns isPlayingFlow
+        every { mockPlayerRepo.currentPosition } returns currentPositionFlow
+        coEvery { mockPlayerRepo.currentMediaId() } returns "song_sync"
+
+        networkTypeFlow.value = "Datos móviles"
+        networkEventsFlow.emit("Datos móviles")
+        advanceTimeBy(2_500L); runCurrent()
+
+        verify(exactly = 0) { mockPlaybackLogManager.setKeepForegroundForPendingResume(true, any()) }
+        verify(exactly = 0) { mockStreamRepo.invalidateStream(any()) }
+        coVerify(exactly = 0) { mockStreamRepo.getStreamInfo(any()) }
+        coVerify(exactly = 0) { mockPlayerRepo.seekTo(any()) }
+        coVerify(exactly = 0) { mockPlayerRepo.pause() }
+        coVerify(exactly = 0) { mockPlayerRepo.prepare(any(), any()) }
+    }
+
+    @Test
+    fun `T4 - pausa manual sin error de red no se auto-reproduce al cambiar de red`() = runTest(testDispatcher) {
+        val song = Song("song_paused", "Paused Song", "Artist", "", 100L, "http://audio/paused")
+        coEvery { mockPlayerRepo.currentMediaId() } returns "song_paused"
+        networkTypeFlow.value = "Wi-Fi"
+        isPlayingFlow.value = true
+
+        viewModel.playSong(song, listOf(song))
+        advanceTimeBy(1_000L); runCurrent()
+
+        viewModel.togglePlayPause()
+        runCurrent()
+        isPlayingFlow.value = false
+
+        clearMocks(mockStreamRepo, answers = false)
+        clearMocks(mockPlayerRepo, answers = false)
+        clearMocks(mockPlaybackLogManager, answers = false)
+        every { mockPlayerRepo.isPlaying } returns isPlayingFlow
+        every { mockPlayerRepo.currentPosition } returns currentPositionFlow
+        coEvery { mockPlayerRepo.currentMediaId() } returns "song_paused"
+
+        networkTypeFlow.value = "Datos móviles"
+        networkEventsFlow.emit("Datos móviles")
+        advanceTimeBy(2_500L); runCurrent()
+
+        coVerify(exactly = 0) { mockPlayerRepo.play() }
+        coVerify(exactly = 0) { mockPlayerRepo.prepare(any(), any()) }
+        coVerify(exactly = 0) { mockPlayerRepo.seekTo(any()) }
+        verify(exactly = 0) { mockStreamRepo.invalidateStream(any()) }
+    }
+
+    @Test
+    fun `T5 - keepForegroundForPendingResume vuelve a false tras reanudar`() = runTest(testDispatcher) {
+        arrangePlayerOnAWithPendingB()
+        // Aísla la verificación del false que playInternal pone al iniciar una
+        // canción nueva: solo cuenta el que debería poner la reanudación.
+        clearMocks(mockPlaybackLogManager, answers = false)
+
+        networkTypeFlow.value = "Wi-Fi"
+        networkEventsFlow.emit("Wi-Fi")
+        advanceTimeBy(2_500L); runCurrent()
+        advanceTimeBy(1_000L); runCurrent()
+
+        verify { mockPlaybackLogManager.setKeepForegroundForPendingResume(false, any()) }
+    }
+
+    @Test
+    fun `T6 - si la reanudacion falla por red no se limpia el flag de primer plano`() = runTest(testDispatcher) {
+        arrangePlayerOnAWithPendingB()
+        clearMocks(mockPlaybackLogManager, answers = false)
+
+        // La extracción del stream vuelve a fallar por red durante la reanudación.
+        coEvery { mockStreamRepo.getStreamInfo("song_pending") } returns
+            Resource.Error("Network or timeout issue on INVIDIOUS")
+
+        networkTypeFlow.value = "Wi-Fi"
+        networkEventsFlow.emit("Wi-Fi")
+        advanceTimeBy(2_500L); runCurrent()
+        // getStreamUrl reintenta una vez con delay(1000) antes de dar el error.
+        advanceTimeBy(1_500L); runCurrent()
+
+        assertThat(viewModel.playbackState.value).isInstanceOf(PlaybackState.Error::class.java)
+        verify(exactly = 0) {
+            mockPlaybackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-red")
+        }
+        val keepFlags = mutableListOf<Boolean>()
+        verify(atLeast = 1) {
+            mockPlaybackLogManager.setKeepForegroundForPendingResume(capture(keepFlags), any())
+        }
+        assertThat(keepFlags.last()).isTrue()
+    }
 }

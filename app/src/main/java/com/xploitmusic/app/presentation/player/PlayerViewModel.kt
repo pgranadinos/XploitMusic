@@ -457,12 +457,20 @@ class PlayerViewModel @Inject constructor(
                     cancelDnsRetry("cambio_red")
                     val mediaId = playerRepository.currentMediaId()
                     val playerSong = mediaId?.let { findSongByMediaId(it) }
-                    val song = playerSong ?: _currentSong.value ?: activeStreamSong
                     val vmSong = _currentSong.value
                     if (playerSong == null || playerSong.id != vmSong?.id) {
                         playbackLogManager.log("DESINCRONIZADO", "WARN",
                             "player=${mediaId} vm=${vmSong?.id}")
                     }
+                    // La canción pendiente es la que el usuario pidió y quedó en Error esperando red.
+                    val pendingSong = pendingResumePositionSongId?.let { id ->
+                        when {
+                            vmSong?.id == id -> vmSong
+                            playerSong?.id == id -> playerSong
+                            else -> findSongByMediaId(id)
+                        }
+                    }
+                    val song = pendingSong ?: playerSong ?: vmSong ?: activeStreamSong
                     val state = _playbackState.value
                     val isPlayingOrBuffering = isPlaying.value || state is PlaybackState.Playing || state is PlaybackState.Buffering
                     val isWaitingForNetwork = pendingResumePositionSongId == song?.id && (state is PlaybackState.Error || !isPlaying.value)
@@ -493,6 +501,11 @@ class PlayerViewModel @Inject constructor(
                             playbackLogManager.log("NETWORK", "WARN", "Red restablecida ($previousNetworkType -> $newNetworkType). Resolviendo stream fresco para '${song.title}' desde ${savedPosition}ms")
 
                             playInternal(song, capturedGen, isRetry = true)
+                            // Si la reanudación volvió a fallar por red, playInternal ya
+                            // dejó el flag en true y programó un reintento: no lo limpies.
+                            if (_playbackState.value !is PlaybackState.Error) {
+                                playbackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-red")
+                            }
                         } else if (isPlayingOrBuffering) {
                             // Active playback: do NOT invalidate stream or restart playback
                             playbackLogManager.log("NETWORK", "INFO", "Red cambió a $newNetworkType con reproducción activa; se mantiene el buffer")
