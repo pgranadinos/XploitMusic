@@ -268,8 +268,9 @@ class PlayerViewModelRetryTest {
         viewModel.playSingleSong(testSong)
         advanceTimeBy(3000L)
         runCurrent()
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Playing::class.java)
 
-        // Offline error
+        // Offline error: queda en Error con mensaje permanente.
         networkTypeFlow.value = "Sin red"
         networkEventsFlow.emit("Sin red")
         advanceTimeBy(3000L)
@@ -282,15 +283,31 @@ class PlayerViewModelRetryTest {
         )
         playerErrorFlow.emit(netErr)
         runCurrent()
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Error::class.java)
+        assertThat(viewModel.errorMessage.value).isEqualTo(PlayerViewModel.MSG_NO_INTERNET)
 
-        // Network returns: "Datos móviles"
+        clearMocks(mockStreamRepo, mockGetStream, mockPlayerRepo, answers = false)
+
+        // A1: la red vuelve, pero NO se reanuda sola ni se invalida el stream.
         networkTypeFlow.value = "Datos móviles"
         networkEventsFlow.emit("Datos móviles")
         advanceTimeBy(3000L)
         runCurrent()
 
-        // Must invalidate and re-fetch stream once and resume playing
-        verify(atLeast = 1) { mockStreamRepo.invalidateStream("song_err_resume") }
+        verify(exactly = 0) { mockStreamRepo.invalidateStream("song_err_resume") }
+        coVerify(exactly = 0) { mockGetStream("song_err_resume") }
+        coVerify(exactly = 0) { mockPlayerRepo.prepare(any(), any()) }
+        coVerify(exactly = 0) { mockPlayerRepo.play() }
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Error::class.java)
+        assertThat(viewModel.errorMessage.value).isEqualTo(PlayerViewModel.MSG_NO_INTERNET)
+
+        // Solo cuando el usuario vuelve a dar play se resuelve el stream.
+        viewModel.playSingleSong(testSong)
+        advanceTimeBy(3000L)
+        runCurrent()
+
+        coVerify(atLeast = 1) { mockGetStream("song_err_resume") }
+        coVerify(exactly = 1) { mockPlayerRepo.prepare("http://audio/fresh", testSong) }
         assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Playing::class.java)
     }
 
@@ -336,14 +353,30 @@ class PlayerViewModelRetryTest {
         assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Error::class.java)
         val errState = viewModel.playbackState.value as PlaybackState.Error
         assertThat(errState.message).contains("Sin conexión a internet")
+        // A1: sin red no se arma el flag de reanudación pendiente.
+        verify(exactly = 0) {
+            mockPlaybackLogManager.setKeepForegroundForPendingResume(true, "vm-solicitud-sin-red")
+        }
 
-        // Restoring network to "Datos móviles" must trigger stream resolution and play
+        // A1: restaurar la red NO reanuda solo; el mensaje y el Error persisten.
         networkTypeFlow.value = "Datos móviles"
         networkEventsFlow.emit("Datos móviles")
         advanceTimeBy(3000L)
         runCurrent()
 
+        coVerify(exactly = 0) { mockGetStream(any()) }
+        coVerify(exactly = 0) { mockPlayerRepo.prepare(any(), any()) }
+        coVerify(exactly = 0) { mockPlayerRepo.play() }
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Error::class.java)
+        assertThat(viewModel.errorMessage.value).isEqualTo(PlayerViewModel.MSG_NO_INTERNET)
+
+        // Solo con play del usuario, ya con red, se resuelve el stream.
+        viewModel.playSingleSong(song1)
+        advanceTimeBy(3000L)
+        runCurrent()
+
         coVerify(atLeast = 1) { mockGetStream("song_offline_pause") }
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Playing::class.java)
     }
 
     @Test
@@ -354,6 +387,7 @@ class PlayerViewModelRetryTest {
         viewModel.playSingleSong(testSong)
         advanceTimeBy(3000L)
         runCurrent()
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Playing::class.java)
 
         // 1. Wi-Fi -> Sin red with error
         networkTypeFlow.value = "Sin red"
@@ -368,14 +402,31 @@ class PlayerViewModelRetryTest {
         )
         playerErrorFlow.emit(netErr)
         runCurrent()
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Error::class.java)
 
-        // 2. Sin red -> Wi-Fi (should re-resolve stream)
+        clearMocks(mockStreamRepo, mockGetStream, mockPlayerRepo, answers = false)
+
+        // 2. Sin red -> Wi-Fi: A1, no se resuelve el stream solo.
         networkTypeFlow.value = "Wi-Fi"
         networkEventsFlow.emit("Wi-Fi")
         advanceTimeBy(3000L)
         runCurrent()
 
-        verify(atLeast = 1) { mockStreamRepo.invalidateStream("song_reconnect") }
+        verify(exactly = 0) { mockStreamRepo.invalidateStream("song_reconnect") }
+        coVerify(exactly = 0) { mockGetStream("song_reconnect") }
+        coVerify(exactly = 0) { mockPlayerRepo.prepare(any(), any()) }
+        coVerify(exactly = 0) { mockPlayerRepo.play() }
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Error::class.java)
+        assertThat(viewModel.errorMessage.value).isEqualTo(PlayerViewModel.MSG_NO_INTERNET)
+
+        // 3. Solo el play del usuario resuelve el stream una vez.
+        viewModel.playSingleSong(testSong)
+        advanceTimeBy(3000L)
+        runCurrent()
+
+        coVerify(exactly = 1) { mockGetStream("song_reconnect") }
+        coVerify(exactly = 1) { mockPlayerRepo.prepare("http://audio/fresh", testSong) }
+        assertThat(viewModel.playbackState.value as Any).isInstanceOf(PlaybackState.Playing::class.java)
     }
 
     @Test

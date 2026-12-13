@@ -486,26 +486,9 @@ class PlayerViewModel @Inject constructor(
                         if (newNetworkType == "Sin red") {
                             // Offline - network loss handling
                         } else if (isWaitingForNetwork) {
-                            // Only invalidate and re-fetch if in Error or waiting state, strictly checking song match for saved position
-                            reconnectJob?.cancel()
-                            reconnectJob = null
-                            reconnectAttemptActive = false
-                            val savedPosition = if (pendingResumePositionSongId == song.id) (pendingResumePositionMs ?: currentPosition.value) else 0L
-                            val capturedGen = _playGeneration
-                            val capturedSongId = song.id
-
-                            pendingResumePositionMs = getValidSavedPosition(song, savedPosition)
-                            pendingResumePositionSongId = capturedSongId
-
-                            streamRepository.invalidateStream(capturedSongId)
-                            playbackLogManager.log("NETWORK", "WARN", "Red restablecida ($previousNetworkType -> $newNetworkType). Resolviendo stream fresco para '${song.title}' desde ${savedPosition}ms")
-
-                            playInternal(song, capturedGen, isRetry = true)
-                            // Si la reanudación volvió a fallar por red, playInternal ya
-                            // dejó el flag en true y programó un reintento: no lo limpies.
-                            if (_playbackState.value !is PlaybackState.Error) {
-                                playbackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-red")
-                            }
+                            // A1: la red volvió, pero la reproducción no se reanuda sola.
+                            // Queda en Error con el mensaje hasta que el usuario pulse play.
+                            playbackLogManager.log("NETWORK", "INFO", "Red restablecida ($previousNetworkType -> $newNetworkType) con reproducción pendiente; se espera play del usuario para '${song.title}'")
                         } else if (isPlayingOrBuffering) {
                             // Active playback: do NOT invalidate stream or restart playback
                             playbackLogManager.log("NETWORK", "INFO", "Red cambió a $newNetworkType con reproducción activa; se mantiene el buffer")
@@ -909,12 +892,8 @@ class PlayerViewModel @Inject constructor(
         if (playbackLogManager.currentNetworkType.value == "Sin red") {
             playbackLogManager.log("PAUSA", "WARN", "origen=vm-solicitud-sin-red")
             val friendlyMsg = MSG_NO_INTERNET
-            val savedPosition = currentPosition.value
-            pendingResumePositionMs = getValidSavedPosition(song, savedPosition)
-            pendingResumePositionSongId = song.id
             _errorMessage.value = friendlyMsg
             _playbackState.value = PlaybackState.Error(friendlyMsg)
-            playbackLogManager.setKeepForegroundForPendingResume(true, "vm-solicitud-sin-red")
             playbackLogManager.log("PLAYBACK", "WARN", "Canción '${song.title}' solicitada sin red. Pausando en espera de conexión.")
             return
         }
