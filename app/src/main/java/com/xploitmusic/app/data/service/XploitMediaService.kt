@@ -507,13 +507,6 @@ class XploitMediaService : MediaLibraryService() {
 
             override fun onPlayerErrorChanged(error: androidx.media3.common.PlaybackException?) {
                 playbackLogManager.log("PLAYBACK_INTERNO", "WARN", "onPlayerErrorChanged: error=${error?.message} code=${error?.errorCode} (${error?.errorCodeName})")
-                val code = error?.errorCode ?: -1
-                val isNetworkErr = code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
-                    code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                    code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
-                if (isNetworkErr && player.playWhenReady) {
-                    playbackLogManager.setKeepForegroundForPendingResume(true, "service-player-network-error")
-                }
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {

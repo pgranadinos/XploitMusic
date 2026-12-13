@@ -69,7 +69,7 @@ class PlayerViewModel @Inject constructor(
     companion object {
         private const val TAG = "XploitDebug"
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 5
-        const val MSG_NO_INTERNET = "Sin conexión a internet — la reproducción se reanudará al reconectar."
+        const val MSG_NO_INTERNET = "Sin conexión a internet. Pulsa play al reconectar."
     }
 
     private val _currentSong = MutableStateFlow<Song?>(null)
@@ -398,7 +398,6 @@ class PlayerViewModel @Inject constructor(
                     pendingResumePositionSongId = currentSong?.id
                     _errorMessage.value = MSG_NO_INTERNET
                     _playbackState.value = PlaybackState.Error(MSG_NO_INTERNET)
-                    playbackLogManager.setKeepForegroundForPendingResume(true, "vm-sin-red")
                     playbackLogManager.log("PLAYBACK", "WARN", "Reproducción pausada por falta de red en '${currentSong?.title}' a los ${savedPosition}ms")
                     return@collect
                 }

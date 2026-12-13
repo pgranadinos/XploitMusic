@@ -1,5 +1,6 @@
 package com.xploitmusic.app.presentation.player
 
+import androidx.media3.common.PlaybackException
 import com.xploitmusic.app.core.playback.TrackCacheWriter
 import com.xploitmusic.app.core.util.PlaybackLogManager
 import com.xploitmusic.app.core.util.Resource
@@ -7,6 +8,7 @@ import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.data.repository.QueueManagerImpl
 import com.xploitmusic.app.data.service.SkipHandler
 import com.xploitmusic.app.domain.model.PlaybackState
+import com.xploitmusic.app.domain.model.PlayerError
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.repository.FavoritesRepository
 import com.xploitmusic.app.domain.repository.PlayerRepository
@@ -55,6 +57,7 @@ class PlayerViewModelOfflineTest {
 
     private val networkTypeFlow = MutableStateFlow("Sin red")
     private val networkEventsFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private val playerErrorFlow = MutableSharedFlow<PlayerError>(extraBufferCapacity = 16)
     private val isPlayingFlow = MutableStateFlow(false)
     private val currentPositionFlow = MutableStateFlow(5_000L)
 
@@ -78,7 +81,7 @@ class PlayerViewModelOfflineTest {
             every { duration } returns flowOf(200_000L)
             every { trackEnded } returns MutableSharedFlow<Unit>()
             every { mediaItemTransition } returns flowOf(null)
-            every { playerError } returns MutableSharedFlow<com.xploitmusic.app.domain.model.PlayerError>()
+            every { playerError } returns playerErrorFlow
             coEvery { hasNextMediaItem() } returns false
             coEvery { currentMediaId() } returns "song_a"
         }
@@ -289,5 +292,30 @@ class PlayerViewModelOfflineTest {
 
         assertThat(viewModel.errorMessage.value).isEqualTo(PlayerViewModel.MSG_NO_INTERNET)
         assertThat(viewModel.playbackState.value).isInstanceOf(PlaybackState.Error::class.java)
+    }
+
+    @Test
+    fun `A4 - error de red con reproduccion activa no activa el primer plano`() = runTest(testDispatcher) {
+        // Reproducción activa (p. ej. desde caché) y la red se cae: el player
+        // emite ERROR_CODE_IO_NETWORK_CONNECTION_FAILED.
+        isPlayingFlow.value = true
+        networkTypeFlow.value = "Sin red"
+        advanceTimeBy(100L); runCurrent()
+
+        playerErrorFlow.emit(
+            PlayerError(
+                code = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                codeName = "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED",
+                message = "Source error"
+            )
+        )
+        runCurrent()
+
+        // A1: sin reanudación automática no debe quedar el primer plano armado.
+        verify(exactly = 0) {
+            mockPlaybackLogManager.setKeepForegroundForPendingResume(true, "vm-sin-red")
+        }
+        assertThat(viewModel.playbackState.value).isInstanceOf(PlaybackState.Error::class.java)
+        assertThat(viewModel.errorMessage.value).isEqualTo(PlayerViewModel.MSG_NO_INTERNET)
     }
 }
