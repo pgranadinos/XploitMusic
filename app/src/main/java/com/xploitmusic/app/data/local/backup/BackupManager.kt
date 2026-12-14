@@ -7,11 +7,13 @@ import com.xploitmusic.app.data.local.XploitDatabase
 import com.xploitmusic.app.data.local.dao.PlayHistoryDao
 import com.xploitmusic.app.data.local.dao.PlaylistDao
 import com.xploitmusic.app.data.local.dao.SongDao
+import com.xploitmusic.app.data.local.dao.TasteSignalDao
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.data.local.entity.PlayHistoryEntity
 import com.xploitmusic.app.data.local.entity.PlaylistEntity
 import com.xploitmusic.app.data.local.entity.PlaylistSongCrossRef
 import com.xploitmusic.app.data.local.entity.SongEntity
+import com.xploitmusic.app.data.local.entity.TasteSignalEntity
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.domain.repository.AutoplaySettings
 import com.xploitmusic.app.domain.repository.ThemeSettings
@@ -31,6 +33,17 @@ class BackupManager @Inject constructor(
     private val offlineManager: OfflineManager
 ) {
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
+
+    private data class SignalKey(
+        val type: String,
+        val songId: String?,
+        val occurredAt: Long,
+        val genre: String?
+    )
+
+    private companion object {
+        val SUPPORTED_SCHEMA_VERSIONS = setOf(1, 2)
+    }
 
     suspend fun exportJson(): String = withContext(Dispatchers.IO) {
         val songDao = database.songDao()
@@ -117,21 +130,33 @@ class BackupManager @Inject constructor(
             )
         }
 
-        // 6. Settings (sin tokens, sin sesión y sin preferencias de audio/clip)
+        // 6. Taste signals (eventos crudos; sin pesos)
+        val tasteSignals = database.tasteSignalDao().getAll().map { s ->
+            BackupTasteSignalItem(
+                songId = s.songId,
+                type = s.type,
+                occurredAt = s.occurredAt,
+                genre = s.genre,
+                originalTag = s.originalTag
+            )
+        }
+
+        // 7. Settings (sin tokens, sin sesión y sin preferencias de audio/clip)
         val settings = BackupSettingsItem(
             isAutoplayEnabled = autoplaySettings.enabled.value,
             themeMode = themeSettings.themeMode.value.name
         )
 
         val root = BackupRoot(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAt = System.currentTimeMillis(),
             favorites = favorites,
             playlists = backupPlaylists,
             recents = recents,
             playHistory = history,
             downloads = downloads,
-            settings = settings
+            settings = settings,
+            tasteSignals = tasteSignals
         )
 
         gson.toJson(root)
@@ -145,7 +170,7 @@ class BackupManager @Inject constructor(
             val root = gson.fromJson(jsonString, BackupRoot::class.java)
                 ?: return Result.failure(IllegalArgumentException("El JSON no tiene una estructura válida"))
 
-            if (root.schemaVersion != 1) {
+            if (root.schemaVersion !in SUPPORTED_SCHEMA_VERSIONS) {
                 return Result.failure(IllegalArgumentException("Versión de esquema no soportada: ${root.schemaVersion}"))
             }
 
@@ -174,7 +199,7 @@ class BackupManager @Inject constructor(
      */
     suspend fun importJsonMerge(root: BackupRoot): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            if (root.schemaVersion != 1) {
+            if (root.schemaVersion !in SUPPORTED_SCHEMA_VERSIONS) {
                 return@withContext Result.failure(IllegalArgumentException("Versión de esquema no soportada"))
             }
 
@@ -190,12 +215,14 @@ class BackupManager @Inject constructor(
                 val playlistDao = database.playlistDao()
                 val downloadDao = database.downloadDao()
                 val playHistoryDao = database.playHistoryDao()
+                val tasteSignalDao = database.tasteSignalDao()
 
                 mergeFavorites(root.favorites, songDao)
                 mergeRecents(root.recents, songDao)
                 mergePlaylists(root.playlists, songDao, playlistDao)
                 mergeHistory(root.playHistory, playHistoryDao)
                 mergeDownloads(root.downloads, existingDownloads, filesBySongId, downloadDao)
+                mergeTasteSignals(root.tasteSignals, tasteSignalDao)
             }
 
             // Restore settings
@@ -391,6 +418,34 @@ class BackupManager @Inject constructor(
                     )
                 )
             }
+        }
+    }
+
+    private suspend fun mergeTasteSignals(
+        signals: List<BackupTasteSignalItem>,
+        tasteSignalDao: TasteSignalDao
+    ) {
+        if (signals.isEmpty()) return
+
+        // Reimportar la misma copia no debe duplicar eventos.
+        val seen = tasteSignalDao.getAll()
+            .map { SignalKey(it.type, it.songId, it.occurredAt, it.genre) }
+            .toMutableSet()
+
+        val toInsert = signals.mapNotNull { s ->
+            val key = SignalKey(s.type, s.songId, s.occurredAt, s.genre)
+            if (!seen.add(key)) return@mapNotNull null
+            TasteSignalEntity(
+                songId = s.songId,
+                type = s.type,
+                occurredAt = s.occurredAt,
+                genre = s.genre,
+                originalTag = s.originalTag
+            )
+        }
+
+        if (toInsert.isNotEmpty()) {
+            tasteSignalDao.insertAll(toInsert)
         }
     }
 

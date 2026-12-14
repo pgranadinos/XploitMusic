@@ -18,7 +18,9 @@ data class BackupRoot(
     @SerializedName("downloads")
     val downloads: List<BackupDownloadItem> = emptyList(),
     @SerializedName("settings")
-    val settings: BackupSettingsItem = BackupSettingsItem()
+    val settings: BackupSettingsItem = BackupSettingsItem(),
+    @SerializedName("tasteSignals")
+    val tasteSignals: List<BackupTasteSignalItem> = emptyList()
 )
 
 data class BackupFavoriteItem(
@@ -81,6 +83,14 @@ data class BackupDownloadItem(
 data class BackupSettingsItem(
     @SerializedName("isAutoplayEnabled") val isAutoplayEnabled: Boolean = true,
     @SerializedName("themeMode") val themeMode: String = "NOCHE"
+)
+
+data class BackupTasteSignalItem(
+    @SerializedName("songId") val songId: String? = null,
+    @SerializedName("type") val type: String,
+    @SerializedName("occurredAt") val occurredAt: Long,
+    @SerializedName("genre") val genre: String? = null,
+    @SerializedName("originalTag") val originalTag: String? = null
 )
 
 data class BackupSummary(

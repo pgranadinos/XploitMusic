@@ -8,11 +8,13 @@ import com.xploitmusic.app.data.local.dao.DownloadDao
 import com.xploitmusic.app.data.local.dao.PlaylistDao
 import com.xploitmusic.app.data.local.dao.SearchHistoryDao
 import com.xploitmusic.app.data.local.dao.SongDao
+import com.xploitmusic.app.data.local.dao.TasteSignalDao
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.data.local.entity.PlaylistEntity
 import com.xploitmusic.app.data.local.entity.PlaylistSongCrossRef
 import com.xploitmusic.app.data.local.entity.SearchHistoryEntity
 import com.xploitmusic.app.data.local.entity.SongEntity
+import com.xploitmusic.app.data.local.entity.TasteSignalEntity
 import com.xploitmusic.app.data.local.entity.PlayHistoryEntity
 import com.xploitmusic.app.data.local.dao.PlayHistoryDao
 
@@ -23,9 +25,10 @@ import com.xploitmusic.app.data.local.dao.PlayHistoryDao
         PlaylistSongCrossRef::class,
         SearchHistoryEntity::class,
         DownloadedTrackEntity::class,
-        PlayHistoryEntity::class
+        PlayHistoryEntity::class,
+        TasteSignalEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class XploitDatabase : RoomDatabase() {
@@ -34,6 +37,7 @@ abstract class XploitDatabase : RoomDatabase() {
     abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun downloadDao(): DownloadDao
     abstract fun playHistoryDao(): PlayHistoryDao
+    abstract fun tasteSignalDao(): TasteSignalDao
 
     companion object {
         const val BACKFILL_FAVORITE_POSITION_SQL = """
@@ -100,6 +104,28 @@ abstract class XploitDatabase : RoomDatabase() {
         val MIGRATION_11_12 = object : Migration(11, 12) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL("DROP TABLE IF EXISTS `spotify_token`")
+            }
+        }
+
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `taste_signals` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`songId` TEXT, " +
+                        "`type` TEXT NOT NULL, " +
+                        "`occurredAt` INTEGER NOT NULL, " +
+                        "`genre` TEXT, " +
+                        "`originalTag` TEXT)"
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_taste_signals_songId` " +
+                        "ON `taste_signals` (`songId`)"
+                )
+                database.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_taste_signals_occurredAt` " +
+                        "ON `taste_signals` (`occurredAt`)"
+                )
             }
         }
     }

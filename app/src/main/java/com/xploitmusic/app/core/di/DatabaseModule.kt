@@ -33,7 +33,8 @@ object DatabaseModule {
             XploitDatabase.MIGRATION_8_9,
             XploitDatabase.MIGRATION_9_10,
             XploitDatabase.MIGRATION_10_11,
-            XploitDatabase.MIGRATION_11_12
+            XploitDatabase.MIGRATION_11_12,
+            XploitDatabase.MIGRATION_12_13
         )
 
         if (com.xploitmusic.app.BuildConfig.DEBUG) {
