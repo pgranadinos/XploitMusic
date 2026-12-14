@@ -44,7 +44,7 @@ class DatabaseConsistencyTest {
     }
 
     @Test
-    fun `test C6 - getPlaylistSongsOrdered returns items correctly ordered ignoring id hash`() = runTest {
+    fun test_C6_getPlaylistSongsOrdered_returns_items_correctly_ordered_ignoring_id_hash() = runTest {
         // 1. Insert dummy songs
         val songA = SongEntity("id_A", "Song A", "Artist", "", 100)
         val songB = SongEntity("id_B", "Song B", "Artist", "", 100)
@@ -68,7 +68,7 @@ class DatabaseConsistencyTest {
     }
 
     @Test
-    fun `test C6 - playlist cross ref constraints ignore duplicates`() = runTest {
+    fun test_C6_playlist_cross_ref_constraints_ignore_duplicates() = runTest {
         val songA = SongEntity("id_A", "Song A", "Artist", "", 100)
         songDao.insertSong(songA)
         val playlistId = playlistDao.createPlaylist(PlaylistEntity(name = "Test Mix 2"))

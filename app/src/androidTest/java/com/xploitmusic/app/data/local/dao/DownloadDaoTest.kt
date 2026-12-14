@@ -116,7 +116,7 @@ class DownloadDaoTest {
         downloadDao.insertRaw(newestDownload)
         downloadDao.insertRaw(midDownload)
 
-        val oldest = downloadDao.getOldestCompletedDownloads()
+        val oldest = downloadDao.getLeastRecentlyUsed(3)
         assertEquals(3, oldest.size)
         assertEquals("s1", oldest[0].songId) // 1000L
         assertEquals("s3", oldest[1].songId) // 2000L
