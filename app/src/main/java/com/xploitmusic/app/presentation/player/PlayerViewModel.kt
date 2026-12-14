@@ -8,12 +8,17 @@ import com.xploitmusic.app.core.playback.PlaybackCacheIndex
 import com.xploitmusic.app.core.playback.TrackCacheWriter
 import com.xploitmusic.app.core.playback.playbackCacheUriFor
 import com.xploitmusic.app.core.util.Resource
+import com.xploitmusic.app.data.local.dao.TasteSignalDao
 import com.xploitmusic.app.data.local.entity.PlaylistEntity
+import com.xploitmusic.app.data.local.entity.TasteSignalEntity
 import com.xploitmusic.app.domain.repository.PlaylistRepository
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.data.service.SkipHandler
 import com.xploitmusic.app.domain.model.Song
+import com.xploitmusic.app.domain.recommendation.TasteGenreNormalizer
+import com.xploitmusic.app.domain.recommendation.TasteSignalPolicy
+import com.xploitmusic.app.domain.recommendation.TasteSignalType
 import com.xploitmusic.app.domain.repository.FavoritesRepository
 import com.xploitmusic.app.domain.repository.PlayerRepository
 import com.xploitmusic.app.domain.repository.QueueManager
@@ -62,7 +67,8 @@ class PlayerViewModel @Inject constructor(
     private val analyticsLogger: XploitAnalyticsLogger,
     private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager,
     private val trackCacheWriter: TrackCacheWriter = com.xploitmusic.app.core.playback.NoOpTrackCacheWriter,
-    private val playbackCacheIndex: PlaybackCacheIndex = PlaybackCacheIndex()
+    private val playbackCacheIndex: PlaybackCacheIndex = PlaybackCacheIndex(),
+    private val tasteSignalDao: TasteSignalDao? = null
 ) : ViewModel(), SkipHandler.Delegate {
 
     // ── Step 1: Explicit Playback State Machine ──
@@ -70,12 +76,20 @@ class PlayerViewModel @Inject constructor(
     companion object {
         private const val TAG = "XploitDebug"
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 5
+        private const val EARLY_SKIP_RATIO = 0.30
+        private const val SEEK_FORWARD_MIN_MS = 10_000L
         const val MSG_NO_INTERNET = "Sin conexión a internet. Pulsa play al reconectar."
     }
 
     private val _currentSong = MutableStateFlow<Song?>(null)
     val currentSong = _currentSong.asStateFlow()
     private var activeStreamSong: Song? = null
+
+    // Señales de comportamiento (S2/S3): estado por reproducción.
+    private var seekDuringPlay = false
+    private var skipEvaluatedSongId: String? = null
+    private var lastCompletedSongId: String? = null
+    private var lastTransitionedSongId: String? = null
     private val _sessionChecked = MutableStateFlow(false)
     val sessionChecked = _sessionChecked.asStateFlow()
 
@@ -585,6 +599,11 @@ class PlayerViewModel @Inject constructor(
      * QueueManager state must advance even for same-song optimistic transitions.
      */
     private fun onSongTransitioned(song: Song) {
+        if (lastTransitionedSongId != song.id) {
+            lastTransitionedSongId = song.id
+            seekDuringPlay = false
+            skipEvaluatedSongId = null
+        }
         val isSameSong = _currentSong.value?.id == song.id
         
         if (!isSameSong) {
@@ -1328,8 +1347,70 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun seekTo(position: Long) {
+        // Solo un salto hacia adelante grande invalida la escucha completa:
+        // volver a escuchar un tramo (atrás) o un ajuste pequeño no la quitan.
+        if (position - currentPosition.value > SEEK_FORWARD_MIN_MS) {
+            seekDuringPlay = true
+        }
         viewModelScope.launch {
             playerRepository.seekTo(position)
+        }
+    }
+
+    /**
+     * Señales S2/S3 al salir de una canción: COMPLETE_PLAY si la escucha
+     * cumple la política (80 % o últimos 15 s) y EARLY_SKIP si un skip
+     * manual ocurre antes del 30 %. Nunca bloquea la reproducción.
+     */
+    private fun evaluateExitSignals(song: Song, positionMs: Long, naturalEnd: Boolean) {
+        val dao = tasteSignalDao ?: return
+        val durationMs = duration.value.takeIf { it > 0L } ?: (song.durationSeconds * 1000L)
+        if (durationMs <= 0L) return
+        val position = positionMs.coerceIn(0L, durationMs)
+
+        if (!naturalEnd) {
+            // Un skip solo cuenta si la pista llegó a reproducirse.
+            val state = _playbackState.value
+            val startedPlaying = state is PlaybackState.Playing || state is PlaybackState.Paused
+            if (!startedPlaying) return
+            if (skipEvaluatedSongId == song.id) return
+            skipEvaluatedSongId = song.id
+            if (position.toDouble() / durationMs < EARLY_SKIP_RATIO) {
+                recordSignal(dao, TasteSignalType.EARLY_SKIP, song)
+            }
+        }
+
+        val complete = TasteSignalPolicy.isCompletePlay(
+            playedMs = position,
+            durationMs = durationMs,
+            seekDuringPlay = seekDuringPlay,
+            endPositionMs = position,
+            immediateRepeat = song.id == lastCompletedSongId
+        )
+        if (complete) {
+            lastCompletedSongId = song.id
+            recordSignal(dao, TasteSignalType.COMPLETE_PLAY, song)
+        }
+    }
+
+    /** Inserta la señal sin bloquear ni romper la reproducción si Room falla. */
+    private fun recordSignal(dao: TasteSignalDao, type: TasteSignalType, song: Song) {
+        viewModelScope.launch {
+            try {
+                dao.insert(
+                    TasteSignalEntity(
+                        songId = song.id,
+                        type = type.name,
+                        occurredAt = System.currentTimeMillis(),
+                        genre = TasteGenreNormalizer.normalize(song.genre).first?.label,
+                        originalTag = song.genre
+                    )
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Señal best-effort: nunca afecta a la reproducción.
+            }
         }
     }
 
@@ -1343,6 +1424,9 @@ class PlayerViewModel @Inject constructor(
      */
     fun skipNext() {
         Log.d(TAG, "PlayerVM: User clicked skipNext (cursor=$_historyCursor, historySize=${_historyStack.size})")
+        _currentSong.value?.let { exiting ->
+            evaluateExitSignals(exiting, currentPosition.value, naturalEnd = false)
+        }
 
         _skipJob?.cancel()
         _skipJob = viewModelScope.launch {
@@ -1441,6 +1525,10 @@ class PlayerViewModel @Inject constructor(
         if (_ignoringTransition || _playbackState.value is PlaybackState.Buffering) return
         viewModelScope.launch {
             Log.d(TAG, "PlayerVM: Automatic next triggered by natural track completion")
+            _currentSong.value?.let { exiting ->
+                val pos = currentPosition.value.takeIf { it > 0L } ?: duration.value
+                evaluateExitSignals(exiting, pos, naturalEnd = true)
+            }
             _autoSkipJob?.cancel()
             _skipJob?.cancel()
             _skipJob = null
