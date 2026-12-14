@@ -34,8 +34,68 @@ class XploitMediaServiceSessionTest {
     }
 
     @Test
-    fun `e) IDLE tras error de red con cancion cargada es ongoing`() {
+    fun `e) IDLE sin error con cola cargada es ongoing`() {
         val result = shouldBeOngoing(mediaItemCount = 1, sessionClosed = false)
+        assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `K1 - error de red con reproduccion detenida no es ongoing`() {
+        val result = shouldBeOngoing(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_IDLE,
+            playWhenReady = false,
+            playerError = true
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `K1b - error IDLE con playWhenReady true no es ongoing`() {
+        val result = shouldBeOngoing(
+            mediaItemCount = 2,
+            sessionClosed = false,
+            playbackState = Player.STATE_IDLE,
+            playWhenReady = true,
+            playerError = true
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `K2 - BUFFERING tras play con error limpio es ongoing`() {
+        val result = shouldBeOngoing(
+            mediaItemCount = 2,
+            sessionClosed = false,
+            playbackState = Player.STATE_BUFFERING,
+            playWhenReady = true,
+            playerError = false
+        )
+        assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `K2 - tras play con error limpio vuelve a ser ongoing`() {
+        val result = shouldBeOngoing(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_IDLE,
+            playWhenReady = true,
+            playerError = false
+        )
+        assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `K3 - pausa normal no cambia`() {
+        val result = shouldBeOngoing(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_READY,
+            playWhenReady = false,
+            playerError = false
+        )
         assertThat(result).isTrue()
     }
 
@@ -49,5 +109,25 @@ class XploitMediaServiceSessionTest {
     fun `g) cola terminada no es ongoing`() {
         val result = shouldBeOngoing(mediaItemCount = 0, sessionClosed = false)
         assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `shouldKeepForeground - sin ongoing, sin startInForeground y sin keepFlag → false`() {
+        val result = shouldKeepForeground(
+            isOngoing = false,
+            startInForegroundRequired = false,
+            keepFlag = false
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `shouldKeepForeground - keepFlag=true → true`() {
+        val result = shouldKeepForeground(
+            isOngoing = false,
+            startInForegroundRequired = false,
+            keepFlag = true
+        )
+        assertThat(result).isTrue()
     }
 }

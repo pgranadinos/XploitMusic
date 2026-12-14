@@ -184,12 +184,20 @@ internal fun shouldBeOngoing(
     mediaItemCount: Int,
     sessionClosed: Boolean,
     playbackState: Int = Player.STATE_IDLE,
-    playWhenReady: Boolean = false
+    playWhenReady: Boolean = false,
+    playerError: Boolean = false
 ): Boolean {
     if (sessionClosed) return false
     if (mediaItemCount <= 0) return false
+    if (playerError && playbackState == Player.STATE_IDLE) return false
     return true
 }
+
+internal fun shouldKeepForeground(
+    isOngoing: Boolean,
+    startInForegroundRequired: Boolean,
+    keepFlag: Boolean
+): Boolean = isOngoing || startInForegroundRequired || keepFlag
 
 internal class XploitMediaNotificationProvider(
     private val context: android.content.Context,
@@ -236,7 +244,8 @@ internal class XploitMediaNotificationProvider(
             mediaItemCount = mediaItemCount,
             sessionClosed = sessionClosed,
             playbackState = mediaSession.player.playbackState,
-            playWhenReady = mediaSession.player.playWhenReady
+            playWhenReady = mediaSession.player.playWhenReady,
+            playerError = mediaSession.player.playerError != null
         )
         val notification = mediaNotification.notification
         if (isOngoing) {
@@ -582,9 +591,14 @@ class XploitMediaService : MediaLibraryService() {
             mediaItemCount = mediaItemCount,
             sessionClosed = sessionClosed,
             playbackState = playbackState,
-            playWhenReady = playWhenReady
+            playWhenReady = playWhenReady,
+            playerError = session.player.playerError != null
         )
-        val shouldKeepForeground = isOngoing || startInForegroundRequired || playbackLogManager.keepForegroundForPendingResume.value
+        val keepForeground = shouldKeepForeground(
+            isOngoing = isOngoing,
+            startInForegroundRequired = startInForegroundRequired,
+            keepFlag = playbackLogManager.keepForegroundForPendingResume.value
+        )
         val reason = when {
             mediaItemCount > 0 && !sessionClosed -> "SESSION_ACTIVE_MEDIA_LOADED"
             startInForegroundRequired -> "START_IN_FOREGROUND_REQUIRED"
@@ -594,7 +608,7 @@ class XploitMediaService : MediaLibraryService() {
         playbackLogManager.log(
             "NOTIFICATION",
             "INFO",
-            "onUpdateNotification: mediaItemCount=$mediaItemCount sessionClosed=$sessionClosed playbackState=$playbackState startInForegroundRequired=$startInForegroundRequired keepFlag=${playbackLogManager.keepForegroundForPendingResume.value} ongoing=$isOngoing -> effectiveStartForeground=$shouldKeepForeground reason=$reason"
+            "onUpdateNotification: mediaItemCount=$mediaItemCount sessionClosed=$sessionClosed playbackState=$playbackState startInForegroundRequired=$startInForegroundRequired keepFlag=${playbackLogManager.keepForegroundForPendingResume.value} ongoing=$isOngoing -> effectiveStartForeground=$keepForeground reason=$reason"
         )
 
         if (isOngoing && playbackState == Player.STATE_IDLE) {
@@ -604,7 +618,7 @@ class XploitMediaService : MediaLibraryService() {
                 return
             }
         }
-        super.onUpdateNotification(session, shouldKeepForeground)
+        super.onUpdateNotification(session, keepForeground)
     }
 
     private fun finishFailedResumption() {
