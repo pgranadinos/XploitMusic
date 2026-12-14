@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
 class FavoritesRepositoryImpl @Inject constructor(
-    private val songDao: SongDao
+    private val songDao: SongDao,
+    private val tasteSignalRecorder: TasteSignalRecorder
 ) : FavoritesRepository {
 
     override fun getFavorites(): Flow<List<Song>> {
@@ -32,12 +33,19 @@ class FavoritesRepositoryImpl @Inject constructor(
                 isFavorite = newFavorite,
                 likedAt = if (newFavorite) System.currentTimeMillis() else null
             )
+            if (newFavorite) recordFavoriteSignal(song)
             return newFavorite
         } else {
             val minPos = (songDao.getFavoritesList().minOfOrNull { it.favoritePosition } ?: 0) - 1
             songDao.insertSong(song.toEntity(isFavorite = true, favoritePosition = minPos))
+            recordFavoriteSignal(song)
             return true
         }
+    }
+
+    /** Solo se llama cuando la canción queda marcada como favorita (no al quitarla). */
+    private suspend fun recordFavoriteSignal(song: Song) {
+        tasteSignalRecorder.recordFavorite(song)
     }
 
     override suspend fun moveFavorite(fromPosition: Int, toPosition: Int) {

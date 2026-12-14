@@ -47,16 +47,17 @@ interface PlaylistDao {
     suspend fun getMaxPosition(playlistId: Long): Int?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertPlaylistSongCrossRef(crossRef: PlaylistSongCrossRef)
+    suspend fun insertPlaylistSongCrossRef(crossRef: PlaylistSongCrossRef): Long
 
     @Query("DELETE FROM playlist_song_cross_ref WHERE playlistId = :playlistId")
     suspend fun clearPlaylistSongs(playlistId: Long)
 
+    /** Devuelve el rowId insertado, o -1 si la canción ya estaba en la playlist. */
     @Transaction
-    suspend fun addSongToPlaylist(crossRef: PlaylistSongCrossRef) {
+    suspend fun addSongToPlaylist(crossRef: PlaylistSongCrossRef): Long {
         val currentMax = getMaxPosition(crossRef.playlistId) ?: -1
         val finalCrossRef = crossRef.copy(position = currentMax + 1)
-        insertPlaylistSongCrossRef(finalCrossRef)
+        return insertPlaylistSongCrossRef(finalCrossRef)
     }
 
     @Query("SELECT * FROM playlist_song_cross_ref WHERE playlistId = :playlistId ORDER BY position ASC")

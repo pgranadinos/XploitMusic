@@ -8,6 +8,7 @@ import com.xploitmusic.app.data.local.dao.DownloadDao
 import com.xploitmusic.app.data.local.dao.PlaylistDao
 import com.xploitmusic.app.data.local.dao.SearchHistoryDao
 import com.xploitmusic.app.data.local.dao.SongDao
+import com.xploitmusic.app.data.local.dao.TasteSignalDao
 import com.xploitmusic.app.data.local.dao.PlayHistoryDao
 import dagger.Module
 import dagger.Provides
@@ -72,5 +73,10 @@ object DatabaseModule {
     @Provides
     fun providePlayHistoryDao(database: XploitDatabase): PlayHistoryDao {
         return database.playHistoryDao()
+    }
+
+    @Provides
+    fun provideTasteSignalDao(database: XploitDatabase): TasteSignalDao {
+        return database.tasteSignalDao()
     }
 }

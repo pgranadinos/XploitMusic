@@ -19,7 +19,8 @@ class OfflineManagerReconciliationTest {
     private val offlineManager = OfflineManager(
         context = mockk(relaxed = true),
         downloadDao = downloadDao,
-        downloadNetworkSettings = downloadNetworkSettings
+        downloadNetworkSettings = downloadNetworkSettings,
+        tasteSignalRecorder = mockk(relaxed = true)
     )
 
     @Before

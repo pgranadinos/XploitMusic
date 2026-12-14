@@ -44,7 +44,8 @@ class HomeViewModelSearchTest {
             streamRepository = streamRepository,
             searchHistoryRepository = searchHistoryRepository,
             playHistoryRepository = playHistoryRepository,
-            youTubeMusicClient = youTubeMusicClient
+            youTubeMusicClient = youTubeMusicClient,
+            tasteSignalRecorder = mockk(relaxed = true)
         )
     }
 

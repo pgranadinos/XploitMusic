@@ -48,7 +48,8 @@ class HomeViewModel @Inject constructor(
     private val streamRepository: StreamRepository,
     private val searchHistoryRepository: SearchHistoryRepository,
     private val playHistoryRepository: PlayHistoryRepository,
-    private val youTubeMusicClient: com.xploitmusic.app.data.provider.youtubemusic.YouTubeMusicClient
+    private val youTubeMusicClient: com.xploitmusic.app.data.provider.youtubemusic.YouTubeMusicClient,
+    private val tasteSignalRecorder: com.xploitmusic.app.data.repository.TasteSignalRecorder
 ) : ViewModel() {
 
     companion object {
@@ -403,6 +404,19 @@ class HomeViewModel @Inject constructor(
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "HomeVM: Record click failed: ${e.message}")
+            }
+        }
+    }
+
+    /** S1: registra el clic en un resultado de búsqueda como señal de gusto. */
+    fun recordSearchClick(song: Song) {
+        viewModelScope.launch {
+            try {
+                tasteSignalRecorder.recordSearchClick(song)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "HomeVM: Record search click failed: ${e.message}")
             }
         }
     }

@@ -188,7 +188,10 @@ fun SearchScreen(
                         }
                     }
                     is SearchState.Success -> {
-                        renderSearchResults(state.songs, state.channels, state.playlists, onSongClick)
+                        renderSearchResults(state.songs, state.channels, state.playlists) { song ->
+                            viewModel.recordSearchClick(song)
+                            onSongClick(song)
+                        }
                     }
                     is SearchState.PartialSuccess -> {
                         item {
@@ -197,7 +200,10 @@ fun SearchScreen(
                                 icon = Icons.Default.WarningAmber
                             )
                         }
-                        renderSearchResults(state.songs, state.channels, state.playlists, onSongClick)
+                        renderSearchResults(state.songs, state.channels, state.playlists) { song ->
+                            viewModel.recordSearchClick(song)
+                            onSongClick(song)
+                        }
                     }
                     is SearchState.Error -> {
                         item {

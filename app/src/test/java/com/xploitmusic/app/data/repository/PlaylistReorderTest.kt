@@ -22,7 +22,7 @@ class PlaylistReorderTest {
             .allowMainThreadQueries().build()
         try {
             val dao = db.playlistDao()
-            val repo = PlaylistRepositoryImpl(dao, db.songDao())
+            val repo = PlaylistRepositoryImpl(dao, db.songDao(), TasteSignalRecorder(db.tasteSignalDao()))
 
             val playlistId = dao.createPlaylist(PlaylistEntity(name = "My Playlist"))
             for (id in listOf("s1", "s2", "s3")) {
@@ -55,7 +55,7 @@ class PlaylistReorderTest {
             .allowMainThreadQueries().build()
         try {
             val dao = db.playlistDao()
-            val repo = PlaylistRepositoryImpl(dao, db.songDao())
+            val repo = PlaylistRepositoryImpl(dao, db.songDao(), TasteSignalRecorder(db.tasteSignalDao()))
 
             val playlistId = dao.createPlaylist(PlaylistEntity(name = "My Playlist"))
             for (id in listOf("s1", "s2", "s3")) {

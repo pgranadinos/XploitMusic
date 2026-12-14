@@ -16,7 +16,8 @@ import javax.inject.Singleton
 @Singleton
 class PlaylistRepositoryImpl @Inject constructor(
     private val playlistDao: PlaylistDao,
-    private val songDao: SongDao
+    private val songDao: SongDao,
+    private val tasteSignalRecorder: TasteSignalRecorder
 ) : PlaylistRepository {
 
     override fun getAllPlaylists(): Flow<List<PlaylistEntity>> =
@@ -73,7 +74,14 @@ class PlaylistRepositoryImpl @Inject constructor(
                 thumbnailUrl = song.thumbnailUrl
             )
         )
-        playlistDao.addSongToPlaylist(PlaylistSongCrossRef(playlistId = playlistId, songId = song.id))
+        // El insert del DAO es IGNORE sobre la PK (playlistId, songId): devuelve -1
+        // si la canción ya estaba y en ese caso no se registra la señal.
+        val rowId = playlistDao.addSongToPlaylist(
+            PlaylistSongCrossRef(playlistId = playlistId, songId = song.id)
+        )
+        if (rowId != -1L) {
+            tasteSignalRecorder.recordPlaylistAdd(song)
+        }
     }
 
     override suspend fun removeSongFromPlaylist(playlistId: Long, songId: String) {

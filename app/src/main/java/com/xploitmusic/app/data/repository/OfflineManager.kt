@@ -40,7 +40,8 @@ import javax.inject.Singleton
 class OfflineManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val downloadDao: DownloadDao,
-    private val downloadNetworkSettings: DownloadNetworkSettings
+    private val downloadNetworkSettings: DownloadNetworkSettings,
+    private val tasteSignalRecorder: TasteSignalRecorder
 ) {
     companion object {
         private const val TAG = "XploitDebug"
@@ -93,7 +94,7 @@ class OfflineManager @Inject constructor(
         )
 
         scope.launch {
-            val wasEnqueued = downloadDao.enqueueDownload(entity)
+            val wasEnqueued = enqueueAndRecord(entity, genre = song.genre)
             if (wasEnqueued) {
                 val constraints = constraintsFor(downloadNetworkSettings.preference.value)
 
@@ -118,6 +119,27 @@ class OfflineManager @Inject constructor(
                 Log.d(TAG, "OfflineManager: Skipped enqueuing '${song.title}', already downloading or completed.")
             }
         }
+    }
+
+    /**
+     * Encola la descarga y, solo si realmente se encoló (true), registra la señal
+     * de gusto. Testable sin depender del scope interno de [downloadTrack].
+     */
+    internal suspend fun enqueueAndRecord(entity: DownloadedTrackEntity, genre: String?): Boolean {
+        val wasEnqueued = downloadDao.enqueueDownload(entity)
+        if (wasEnqueued) {
+            tasteSignalRecorder.recordDownload(
+                Song(
+                    id = entity.songId,
+                    title = entity.title,
+                    artist = entity.artist,
+                    thumbnailUrl = entity.thumbnailUrl,
+                    durationSeconds = entity.durationSeconds,
+                    genre = genre
+                )
+            )
+        }
+        return wasEnqueued
     }
 
     /** Download all tracks in a playlist */
