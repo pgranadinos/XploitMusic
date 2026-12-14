@@ -125,4 +125,42 @@ class SongRecommendationSelectorTest {
 
         assertThat(ranked.map { it.id }).containsExactly("s1", "s2", "s3").inOrder()
     }
+
+    @Test
+    fun `taste genre weight from profile reorders candidates`() {
+        val candidates = listOf(
+            Song("r1", "Radio Song 1", "Artist 1", "", 180, genre = "Rock"),
+            Song("r2", "Radio Song 2", "Artist 2", "", 180, genre = "Pop")
+        )
+
+        val ranked = SongRecommendationSelector.select(
+            candidates = candidates,
+            tasteProfile = TasteProfile(genreWeights = mapOf(TasteGenre.POP to 10.0))
+        )
+
+        assertThat(ranked.map { it.id }).containsExactly("r2", "r1").inOrder()
+    }
+
+    @Test
+    fun `taste profile excludes LOW_AFFINITY and COOLDOWN but keeps MILD_PENALTY`() {
+        val candidates = listOf(
+            song("low", "Song low", "Artist 1"),
+            song("cool", "Song cool", "Artist 2"),
+            song("mild", "Song mild", "Artist 3"),
+            song("none", "Song none", "Artist 4")
+        )
+
+        val ranked = SongRecommendationSelector.select(
+            candidates = candidates,
+            tasteProfile = TasteProfile(
+                discardStates = mapOf(
+                    "low" to DiscardState.LOW_AFFINITY,
+                    "cool" to DiscardState.COOLDOWN,
+                    "mild" to DiscardState.MILD_PENALTY
+                )
+            )
+        )
+
+        assertThat(ranked.map { it.id }).containsExactly("mild", "none").inOrder()
+    }
 }

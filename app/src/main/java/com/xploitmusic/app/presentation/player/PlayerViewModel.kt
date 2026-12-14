@@ -20,6 +20,7 @@ import com.xploitmusic.app.domain.repository.QueueManager
 import com.xploitmusic.app.domain.repository.StreamRepository
 import com.xploitmusic.app.domain.recommendation.AutoplaySeeds
 import com.xploitmusic.app.domain.recommendation.SongRecommendationSelector
+import com.xploitmusic.app.domain.recommendation.WeightedPoolSelector
 import com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase
 import com.xploitmusic.app.domain.usecase.ToggleFavoriteUseCase
 import com.xploitmusic.app.core.analytics.XploitAnalyticsLogger
@@ -1116,9 +1117,11 @@ class PlayerViewModel @Inject constructor(
             var hadError = false
 
             for (seed in seeds) {
+                if (allNewSongs.size >= WeightedPoolSelector.POOL_SIZE) break
                 when (val result = streamRepository.getRelatedSongs(seed.id)) {
                     is Resource.Success -> {
-                        result.data?.forEach { song ->
+                        for (song in result.data.orEmpty()) {
+                            if (allNewSongs.size >= WeightedPoolSelector.POOL_SIZE) break
                             if (seenCandidateIds.add(song.id)) {
                                 allNewSongs.add(song)
                             }
@@ -1143,28 +1146,41 @@ class PlayerViewModel @Inject constructor(
                 emptyList()
             }
 
+            val random = java.util.Random()
             val excludedIds = queueManager.playedIds + queueManager.queue.value.map { it.id }
-            var selected = SongRecommendationSelector.select(
-                candidates = allNewSongs,
+            var selected = selectFromRadioPool(
+                pool = allNewSongs,
                 seedBias = seeds.associate { it.artist to 50L } + preferredArtists.associateWith { 100L },
                 excludedIds = excludedIds,
-                limit = 10
+                limit = 10,
+                lastArtist = seedSong.artist,
+                random = random
             )
 
-            // Incomplete batch rule (Q1): if < 10, chain 1 more radio call from last added recommended song (max 2 extra calls)
+            // Incomplete batch rule (Q1): si faltan pistas se pide otra llamada de radio
+            // (solo con red) y el pool nunca pasa de POOL_SIZE candidatos.
             var extraCalls = 0
-            while (selected.size < 10 && extraCalls < 2 && allNewSongs.isNotEmpty()) {
+            while (selected.size < 10 && extraCalls < 2 &&
+                allNewSongs.size < WeightedPoolSelector.POOL_SIZE
+            ) {
                 val nextSeed = selected.lastOrNull() ?: break
                 extraCalls++
                 val relatedNext = streamRepository.getRelatedSongs(nextSeed.id)
                 if (relatedNext is Resource.Success && !relatedNext.data.isNullOrEmpty()) {
-                    allNewSongs.addAll(relatedNext.data)
+                    for (song in relatedNext.data) {
+                        if (allNewSongs.size >= WeightedPoolSelector.POOL_SIZE) break
+                        if (seenCandidateIds.add(song.id)) {
+                            allNewSongs.add(song)
+                        }
+                    }
                     val currentExcluded = queueManager.playedIds + queueManager.queue.value.map { it.id } + selected.map { it.id }
-                    val moreSelected = SongRecommendationSelector.select(
-                        candidates = allNewSongs,
+                    val moreSelected = selectFromRadioPool(
+                        pool = allNewSongs,
                         seedBias = mapOf(nextSeed.artist to 50L) + preferredArtists.associateWith { 100L },
                         excludedIds = currentExcluded,
-                        limit = 10 - selected.size
+                        limit = 10 - selected.size,
+                        lastArtist = selected.lastOrNull()?.artist ?: seedSong.artist,
+                        random = random
                     )
                     if (moreSelected.isEmpty()) break
                     selected = selected + moreSelected
@@ -1186,6 +1202,34 @@ class PlayerViewModel @Inject constructor(
         } finally {
             queueManager.endAutoplayReload()
         }
+    }
+
+    /**
+     * Puntúa el pool con el historial del perfil (0.70) y la posición del
+     * proveedor (0.30), y elige de forma ponderada sin duplicados ni artista
+     * consecutivo. Sin sesgos fijos de artista.
+     */
+    private fun selectFromRadioPool(
+        pool: List<Song>,
+        seedBias: Map<String, Long> = emptyMap(),
+        excludedIds: Set<String>,
+        limit: Int,
+        lastArtist: String?,
+        random: java.util.Random
+    ): List<Song> {
+        val ranked = SongRecommendationSelector.scoreAndRank(
+            candidates = pool,
+            seedBias = seedBias,
+            excludedIds = excludedIds,
+            limit = pool.size
+        )
+        return WeightedPoolSelector.select(
+            candidates = ranked.map { WeightedPoolSelector.Candidate(it.song, it.finalScore) },
+            random = random,
+            limit = limit,
+            excludedIds = excludedIds,
+            lastArtist = lastArtist
+        )
     }
 
     private fun launchPrefetch() {

@@ -8,12 +8,14 @@ import com.xploitmusic.app.data.repository.QueueManagerImpl
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.service.SkipHandler
 import com.xploitmusic.app.data.repository.OfflineManager
+import com.xploitmusic.app.domain.recommendation.WeightedPoolSelector
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import io.mockk.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.After
@@ -287,5 +289,44 @@ class PlayerViewModelAutoplayTest {
         coVerify(exactly = 1) { streamRepo.getRelatedSongs("6") }
         coVerify(exactly = 1) { streamRepo.getRelatedSongs("9") }
         coVerify(exactly = 1) { streamRepo.getRelatedSongs("11") }
+    }
+
+    @Test
+    fun `candidato del artista semilla conserva componente de historial en la radio`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(
+            listOf(
+                song("cand-a", "Candidate A", "Artist A"),
+                song("cand-b", "Candidate B", "Artist B")
+            )
+        )
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true) {
+            every { getFavorites() } returns flowOf(emptyList())
+            every { getMostPlayed() } returns flowOf(emptyList())
+        }
+
+        val capturedPools = mutableListOf<List<WeightedPoolSelector.Candidate>>()
+        mockkObject(WeightedPoolSelector)
+        try {
+            every {
+                WeightedPoolSelector.select(any(), any(), any(), any(), any())
+            } answers {
+                val pool = firstArg<List<WeightedPoolSelector.Candidate>>()
+                capturedPools += pool
+                pool.map { it.song }
+            }
+
+            queueManager.setQueue(listOf(song("curr", "Seed", "Artist A")), startIndex = 0)
+            createViewModel(streamRepo, favoritesRepo)
+            runCurrent()
+        } finally {
+            unmockkObject(WeightedPoolSelector)
+        }
+
+        val seedArtistCandidate = capturedPools.flatten().first { it.song.id == "cand-a" }
+
+        // Con seedBias del artista semilla: finalScore = 0.70 * historial + 0.30 * proveedor > 0.30.
+        // Sin seedBias (estado anterior): como máximo 0.30 (solo posición del proveedor).
+        assertThat(seedArtistCandidate.score).isGreaterThan(0.30)
     }
 }

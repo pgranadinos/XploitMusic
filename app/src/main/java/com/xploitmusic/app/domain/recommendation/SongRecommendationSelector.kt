@@ -16,7 +16,7 @@ internal object SongRecommendationSelector {
     data class RecommendationScore(
         val song: Song,
         val radioPosition: Int,
-        val historyRaw: Long,
+        val historyRaw: Double,
         val historyScore: Double,
         val providerScore: Double,
         val finalScore: Double
@@ -28,7 +28,8 @@ internal object SongRecommendationSelector {
         artistPlayCounts: Map<String, Long> = emptyMap(),
         seedBias: Map<String, Long> = emptyMap(),
         excludedIds: Set<String> = emptySet(),
-        limit: Int = 10
+        limit: Int = 10,
+        tasteProfile: TasteProfile = TasteProfile.EMPTY
     ): List<RecommendationScore> {
         if (limit <= 0 || candidates.isEmpty()) return emptyList()
 
@@ -39,7 +40,8 @@ internal object SongRecommendationSelector {
             val title = song.title.trim()
             val id = song.id.trim()
             val recording = "${normalize(metadata.replace(title, ""))}|${normalize(song.artist)}"
-            id.isNotEmpty() && id !in excludedIds && title.length in 2..120 &&
+            id.isNotEmpty() && id !in excludedIds && !tasteProfile.isExcluded(id) &&
+                title.length in 2..120 &&
                 !collectionTitle.containsMatchIn(title) &&
                 seenIds.add(id) && seenRecordings.add(recording)
         }
@@ -54,7 +56,11 @@ internal object SongRecommendationSelector {
             val normalizedArtist = normalize(song.artist)
             val artistPlays = artistPlayCounts[normalizedArtist] ?: artistPlayCounts[song.artist] ?: 0L
             val bias = seedBias[song.id] ?: seedBias[normalizedArtist] ?: seedBias[song.artist] ?: 0L
-            val raw = songPlays + artistPlays + bias
+            val songTaste = tasteProfile.songWeights[song.id] ?: 0.0
+            val genreTaste = TasteGenreNormalizer.normalize(song.genre).first
+                ?.let { tasteProfile.genreWeights[it] }
+                ?: 0.0
+            val raw = songPlays + artistPlays + bias + songTaste + genreTaste
             Triple(index, song, raw)
         }
 
@@ -62,7 +68,7 @@ internal object SongRecommendationSelector {
 
         // 3. Compute hybrid scores
         val scored = rawScores.map { (index, song, raw) ->
-            val historyScore = if (maxRaw > 0L) raw.toDouble() / maxRaw.toDouble() else 0.0
+            val historyScore = if (maxRaw > 0.0) raw / maxRaw else 0.0
             val providerScore = (n - index).toDouble() / n.toDouble()
             val finalScore = (0.70 * historyScore) + (0.30 * providerScore)
 
@@ -107,10 +113,18 @@ internal object SongRecommendationSelector {
         artistPlayCounts: Map<String, Long> = emptyMap(),
         seedBias: Map<String, Long> = emptyMap(),
         excludedIds: Set<String> = emptySet(),
-        limit: Int = 10
+        limit: Int = 10,
+        tasteProfile: TasteProfile = TasteProfile.EMPTY
     ): List<Song> {
-        return scoreAndRank(candidates, songPlayCounts, artistPlayCounts, seedBias, excludedIds, limit)
-            .map { it.song }
+        return scoreAndRank(
+            candidates,
+            songPlayCounts,
+            artistPlayCounts,
+            seedBias,
+            excludedIds,
+            limit,
+            tasteProfile
+        ).map { it.song }
     }
 
     private fun normalize(value: String): String = value
