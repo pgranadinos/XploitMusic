@@ -893,6 +893,9 @@ class PlayerViewModel @Inject constructor(
             val friendlyMsg = MSG_NO_INTERNET
             _errorMessage.value = friendlyMsg
             _playbackState.value = PlaybackState.Error(friendlyMsg)
+            // R1: no se preparó ningún MediaItem, así que el guard no debe quedar
+            // activo y descartar transiciones reales posteriores.
+            _ignoringTransition = false
             playbackLogManager.log("PLAYBACK", "WARN", "Canción '${song.title}' solicitada sin red. Pausando en espera de conexión.")
             return
         }
@@ -1034,8 +1037,9 @@ class PlayerViewModel @Inject constructor(
                 triggerAutoSkip()
             }
         } finally {
-            // If still LOADING (no success/error set above), reset to IDLE
-            if (_playbackState.value is PlaybackState.Buffering) {
+            // R2: solo la generación actual puede cerrar su propio Buffering.
+            // Una generación obsoleta no debe pisar el estado ni el guard de la nueva.
+            if (generation == _playGeneration && _playbackState.value is PlaybackState.Buffering) {
                 _ignoringTransition = false
                 _playbackState.value = PlaybackState.Idle
             }
