@@ -387,6 +387,23 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
+        // Natural item transitions report the outgoing position even when
+        // ExoPlayer advances without reaching STATE_ENDED.
+        viewModelScope.launch {
+            playerRepository.positionDiscontinuity.collect { event ->
+                if (!event.isAutoTransition) return@collect
+                // Un cambio iniciado por el usuario ya lo evaluó skipNext.
+                if (_ignoringTransition) return@collect
+                val oldMediaId = event.oldMediaId
+                val oldSong = oldMediaId?.let { findSongByMediaId(it) }
+                if (oldSong == null) {
+                    Log.w(TAG, "PlayerVM: ⚠️ Position discontinuity without known outgoing song (mediaId='$oldMediaId')")
+                    return@collect
+                }
+                evaluateExitSignals(oldSong, event.oldPositionMs, naturalEnd = true)
+            }
+        }
+
         // Listen for ExoPlayer errors (network failures, decode errors, etc.)
         viewModelScope.launch {
             playerRepository.playerError.collect { playerErr ->
@@ -1364,7 +1381,19 @@ class PlayerViewModel @Inject constructor(
      */
     private fun evaluateExitSignals(song: Song, positionMs: Long, naturalEnd: Boolean) {
         val dao = tasteSignalDao ?: return
-        val durationMs = duration.value.takeIf { it > 0L } ?: (song.durationSeconds * 1000L)
+        val durationMs = if (naturalEnd) {
+            // En una transición natural la saliente ya no está cargada:
+            // duration.value puede ser la de la canción nueva, así que solo
+            // se usa si el item actual sigue siendo la saliente.
+            val songDurationMs = song.durationSeconds * 1000L
+            when {
+                songDurationMs > 0L -> songDurationMs
+                song.id == _currentSong.value?.id -> duration.value
+                else -> 0L
+            }
+        } else {
+            duration.value.takeIf { it > 0L } ?: (song.durationSeconds * 1000L)
+        }
         if (durationMs <= 0L) return
         val position = positionMs.coerceIn(0L, durationMs)
 
@@ -1380,7 +1409,7 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
-        val complete = TasteSignalPolicy.isCompletePlay(
+        val complete = song.id != lastCompletedSongId && TasteSignalPolicy.isCompletePlay(
             playedMs = position,
             durationMs = durationMs,
             seekDuringPlay = seekDuringPlay,

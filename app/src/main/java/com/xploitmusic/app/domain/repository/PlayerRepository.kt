@@ -4,6 +4,19 @@ import com.xploitmusic.app.domain.model.PlayerError
 import com.xploitmusic.app.domain.model.Song
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Discontinuidad de posición notificada por el reproductor.
+ *
+ * [oldMediaId] y [oldPositionMs] describen la canción y posición que se
+ * abandonan; [isAutoTransition] es true solo cuando el avance lo provocó el
+ * fin natural de la canción (no un seek, borrado o cambio de cola).
+ */
+data class PositionDiscontinuity(
+    val oldMediaId: String?,
+    val oldPositionMs: Long,
+    val isAutoTransition: Boolean
+)
+
 interface PlayerRepository {
     /** Emits the currently loaded Song reconstructed from MediaItem metadata, or null if nothing is loaded */
     val currentSong: Flow<Song?>
@@ -14,6 +27,9 @@ interface PlayerRepository {
 
     /** Emits the mediaId of the new track when ExoPlayer transitions between items */
     val mediaItemTransition: Flow<String?>
+
+    /** Emits each position discontinuity with the outgoing item and position */
+    val positionDiscontinuity: Flow<PositionDiscontinuity>
 
     suspend fun play()
     suspend fun awaitPlaybackStarted(songId: String)

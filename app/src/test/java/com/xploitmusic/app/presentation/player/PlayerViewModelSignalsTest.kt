@@ -12,6 +12,7 @@ import com.xploitmusic.app.domain.model.PlayerError
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.repository.FavoritesRepository
 import com.xploitmusic.app.domain.repository.PlayerRepository
+import com.xploitmusic.app.domain.repository.PositionDiscontinuity
 import com.xploitmusic.app.domain.repository.StreamRepository
 import com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase
 import com.xploitmusic.app.domain.usecase.GetLyricsUseCase
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -50,6 +52,7 @@ class PlayerViewModelSignalsTest {
     private val durationFlow = MutableStateFlow(100_000L)
     private val isPlayingFlow = MutableStateFlow(true)
     private val mediaTransitions = MutableSharedFlow<String?>(extraBufferCapacity = 16)
+    private val discontinuities = MutableSharedFlow<PositionDiscontinuity>(extraBufferCapacity = 16)
     private val playerErrorFlow = MutableSharedFlow<PlayerError>(extraBufferCapacity = 16)
     private val networkTypeFlow = MutableStateFlow("Wi-Fi")
     private val networkEventsFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -81,6 +84,7 @@ class PlayerViewModelSignalsTest {
             every { duration } returns durationFlow
             every { trackEnded } returns flowOf(Unit)
             every { mediaItemTransition } returns mediaTransitions
+            every { positionDiscontinuity } returns discontinuities
             every { playerError } returns playerErrorFlow
             coEvery { hasNextMediaItem() } returns false
         }
@@ -368,6 +372,199 @@ class PlayerViewModelSignalsTest {
 
         assertThat(types().count { it == "COMPLETE_PLAY" }).isEqualTo(1)
     }
+
+    @Test
+    fun `C1 - transicion auto al 80 por ciento registra COMPLETE_PLAY de la saliente`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            activeCollectors(vm)
+            vm.playSingleSong(song("s1"))
+            runCurrent()
+
+            discontinuities.emit(PositionDiscontinuity("s1", 80_000L, isAutoTransition = true))
+            runCurrent()
+
+            assertThat(types()).containsExactly("COMPLETE_PLAY")
+            assertThat(dao.signals.single().songId).isEqualTo("s1")
+        }
+
+    @Test
+    fun `C2 - transicion auto por debajo del 80 por ciento no registra nada`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            activeCollectors(vm)
+            vm.playSingleSong(song("s1"))
+            runCurrent()
+
+            discontinuities.emit(PositionDiscontinuity("s1", 79_999L, isAutoTransition = true))
+            runCurrent()
+
+            assertThat(types()).isEmpty()
+        }
+
+    @Test
+    fun `C3 - transicion auto nunca registra EARLY_SKIP`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        discontinuities.emit(PositionDiscontinuity("s1", 10_000L, isAutoTransition = true))
+        runCurrent()
+
+        assertThat(types().count { it == "EARLY_SKIP" }).isEqualTo(0)
+    }
+
+    @Test
+    fun `C4 - COMPLETE_PLAY de la misma reproduccion no se duplica`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        discontinuities.emit(PositionDiscontinuity("s1", 85_000L, isAutoTransition = true))
+        runCurrent()
+        discontinuities.emit(PositionDiscontinuity("s1", 100_000L, isAutoTransition = true))
+        runCurrent()
+
+        assertThat(types().count { it == "COMPLETE_PLAY" }).isEqualTo(1)
+    }
+
+    @Test
+    fun `C5 - discontinuidades que no son auto transicion no registran senales`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            activeCollectors(vm)
+            vm.playSingleSong(song("s1"))
+            runCurrent()
+
+            discontinuities.emit(PositionDiscontinuity("s1", 100_000L, isAutoTransition = false))
+            runCurrent()
+
+            assertThat(types()).isEmpty()
+        }
+
+    @Test
+    fun `C6 - transicion iniciada por el usuario no repite la evaluacion de salida`() =
+        runTest(testDispatcher) {
+            var call = 0
+            val stream = mockk<GetAudioStreamUseCase>(relaxed = true) {
+                coEvery { this@mockk(any()) } coAnswers {
+                    call++
+                    if (call == 1) Resource.Success("http://audio/fresh")
+                    else kotlin.coroutines.suspendCoroutine<Resource<String>> { }
+                }
+            }
+            val vm = createViewModel(stream)
+            activeCollectors(vm)
+            vm.playSong(song("s1"), listOf(song("s1"), song("s2")))
+            runCurrent()
+
+            positionFlow.value = 10_000L
+            runCurrent()
+            vm.skipNext()
+            runCurrent()
+            advanceTimeBy(100)
+            runCurrent()
+
+            discontinuities.emit(PositionDiscontinuity("s1", 100_000L, isAutoTransition = true))
+            runCurrent()
+
+            assertThat(types()).containsExactly("EARLY_SKIP")
+        }
+
+    @Test
+    fun `C7 - la posicion sale de oldPosition y no de currentPosition`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        positionFlow.value = 0L
+        runCurrent()
+        assertThat(vm.currentPosition.value).isEqualTo(0L)
+
+        discontinuities.emit(PositionDiscontinuity("s1", 85_000L, isAutoTransition = true))
+        runCurrent()
+
+        assertThat(types()).containsExactly("COMPLETE_PLAY")
+    }
+
+    @Test
+    fun `C8 - sin colectores de UI la transicion auto sigue registrando`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            vm.playSingleSong(song("s1"))
+            runCurrent()
+
+            discontinuities.emit(PositionDiscontinuity("s1", 85_000L, isAutoTransition = true))
+            runCurrent()
+
+            assertThat(types()).containsExactly("COMPLETE_PLAY")
+        }
+
+    @Test
+    fun `C9 - sin duracion conocida no registra nada`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        vm.playSingleSong(song("s1", durationSeconds = 0L))
+        runCurrent()
+
+        discontinuities.emit(PositionDiscontinuity("s1", 100_000L, isAutoTransition = true))
+        runCurrent()
+
+        assertThat(types()).isEmpty()
+    }
+
+    @Test
+    fun `T1 - la duracion de la saliente manda sobre duration de la nueva`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            activeCollectors(vm)
+            vm.playSingleSong(song("s1", durationSeconds = 200L))
+            runCurrent()
+
+            durationFlow.value = 100_000L
+            runCurrent()
+
+            discontinuities.emit(PositionDiscontinuity("s1", 150_000L, isAutoTransition = true))
+            runCurrent()
+
+            assertThat(types().count { it == "COMPLETE_PLAY" }).isEqualTo(0)
+        }
+
+    @Test
+    fun `T2 - al 85 por ciento de la saliente registra COMPLETE_PLAY`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1", durationSeconds = 200L))
+        runCurrent()
+
+        durationFlow.value = 100_000L
+        runCurrent()
+
+        discontinuities.emit(PositionDiscontinuity("s1", 170_000L, isAutoTransition = true))
+        runCurrent()
+
+        assertThat(types()).containsExactly("COMPLETE_PLAY")
+        assertThat(dao.signals.single().songId).isEqualTo("s1")
+    }
+
+    @Test
+    fun `T3 - sin duracion de la saliente no registra aunque la nueva tenga duration`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            activeCollectors(vm)
+            vm.playSong(song("s2"), listOf(song("s1", durationSeconds = 0L), song("s2")))
+            runCurrent()
+
+            durationFlow.value = 100_000L
+            runCurrent()
+
+            discontinuities.emit(PositionDiscontinuity("s1", 90_000L, isAutoTransition = true))
+            runCurrent()
+
+            assertThat(types()).isEmpty()
+        }
 
     private class RecordingTasteSignalDao : TasteSignalDao() {
         val signals = mutableListOf<TasteSignalEntity>()

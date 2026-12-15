@@ -18,6 +18,7 @@ import com.xploitmusic.app.core.media.toMediaMetadata
 import com.xploitmusic.app.core.media.toSongOrNull
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.repository.PlayerRepository
+import com.xploitmusic.app.domain.repository.PositionDiscontinuity
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -219,6 +220,29 @@ class PlayerRepositoryImpl @Inject constructor(
                 val mediaId = mediaItem?.mediaId
                 Log.d(TAG, "PlayerRepo: onMediaItemTransition — mediaId='$mediaId', reason=$reason")
                 trySend(mediaId)
+            }
+        }
+        val controller = getController()
+        controller?.addListener(listener)
+
+        awaitClose { controller?.removeListener(listener) }
+    }
+
+    override val positionDiscontinuity: Flow<PositionDiscontinuity> = observeController {
+        val listener = object : Player.Listener {
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                val discontinuity = PositionDiscontinuity(
+                    oldMediaId = oldPosition.mediaItem?.mediaId,
+                    oldPositionMs = oldPosition.positionMs,
+                    isAutoTransition = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+                )
+                Log.d(TAG, "PlayerRepo: onPositionDiscontinuity — old='${discontinuity.oldMediaId}' " +
+                    "pos=${discontinuity.oldPositionMs} auto=${discontinuity.isAutoTransition} reason=$reason")
+                trySend(discontinuity)
             }
         }
         val controller = getController()
