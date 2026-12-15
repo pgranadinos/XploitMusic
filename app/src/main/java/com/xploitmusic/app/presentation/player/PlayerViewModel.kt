@@ -404,6 +404,30 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
+        // Fin natural (STATE_ENDED): el servicio puede cambiar el item justo
+        // después, así que la duración de la saliente viaja en el evento.
+        viewModelScope.launch {
+            playerRepository.naturalEnd.collect { event ->
+                val mediaId = event.mediaId
+                val song = mediaId?.let { findSongByMediaId(it) }
+                if (song == null) {
+                    Log.w(TAG, "PlayerVM: ⚠️ Natural end without known song (mediaId='$mediaId')")
+                    return@collect
+                }
+                // Si el reproductor no reporta duración válida, la canción ya
+                // terminó: se usa su duración conocida como posición final.
+                val positionMs = when {
+                    event.durationMs > 0L -> event.durationMs
+                    song.durationSeconds > 0L -> song.durationSeconds * 1000L
+                    else -> {
+                        Log.w(TAG, "PlayerVM: ⚠️ Natural end without duration (mediaId='$mediaId')")
+                        return@collect
+                    }
+                }
+                evaluateExitSignals(song, positionMs, naturalEnd = true)
+            }
+        }
+
         // Listen for ExoPlayer errors (network failures, decode errors, etc.)
         viewModelScope.launch {
             playerRepository.playerError.collect { playerErr ->

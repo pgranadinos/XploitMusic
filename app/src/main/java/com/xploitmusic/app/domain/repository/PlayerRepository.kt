@@ -17,6 +17,17 @@ data class PositionDiscontinuity(
     val isAutoTransition: Boolean
 )
 
+/**
+ * Fin natural de la canción actual, notificado en STATE_ENDED.
+ *
+ * [mediaId] identifica el item que terminó y [durationMs] es su duración
+ * conocida en el momento del callback (0 si no se conoce).
+ */
+data class NaturalEnd(
+    val mediaId: String?,
+    val durationMs: Long
+)
+
 interface PlayerRepository {
     /** Emits the currently loaded Song reconstructed from MediaItem metadata, or null if nothing is loaded */
     val currentSong: Flow<Song?>
@@ -30,6 +41,9 @@ interface PlayerRepository {
 
     /** Emits each position discontinuity with the outgoing item and position */
     val positionDiscontinuity: Flow<PositionDiscontinuity>
+
+    /** Emits the finished item and its duration when the player reaches STATE_ENDED */
+    val naturalEnd: Flow<NaturalEnd>
 
     suspend fun play()
     suspend fun awaitPlaybackStarted(songId: String)

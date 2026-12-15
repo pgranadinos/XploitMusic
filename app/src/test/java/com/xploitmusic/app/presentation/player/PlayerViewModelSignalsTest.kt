@@ -11,6 +11,7 @@ import com.xploitmusic.app.data.service.SkipHandler
 import com.xploitmusic.app.domain.model.PlayerError
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.repository.FavoritesRepository
+import com.xploitmusic.app.domain.repository.NaturalEnd
 import com.xploitmusic.app.domain.repository.PlayerRepository
 import com.xploitmusic.app.domain.repository.PositionDiscontinuity
 import com.xploitmusic.app.domain.repository.StreamRepository
@@ -53,6 +54,7 @@ class PlayerViewModelSignalsTest {
     private val isPlayingFlow = MutableStateFlow(true)
     private val mediaTransitions = MutableSharedFlow<String?>(extraBufferCapacity = 16)
     private val discontinuities = MutableSharedFlow<PositionDiscontinuity>(extraBufferCapacity = 16)
+    private val naturalEnds = MutableSharedFlow<NaturalEnd>(extraBufferCapacity = 16)
     private val playerErrorFlow = MutableSharedFlow<PlayerError>(extraBufferCapacity = 16)
     private val networkTypeFlow = MutableStateFlow("Wi-Fi")
     private val networkEventsFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
@@ -85,6 +87,7 @@ class PlayerViewModelSignalsTest {
             every { trackEnded } returns flowOf(Unit)
             every { mediaItemTransition } returns mediaTransitions
             every { positionDiscontinuity } returns discontinuities
+            every { naturalEnd } returns naturalEnds
             every { playerError } returns playerErrorFlow
             coEvery { hasNextMediaItem() } returns false
         }
@@ -510,6 +513,121 @@ class PlayerViewModelSignalsTest {
         runCurrent()
 
         discontinuities.emit(PositionDiscontinuity("s1", 100_000L, isAutoTransition = true))
+        runCurrent()
+
+        assertThat(types()).isEmpty()
+    }
+
+    @Test
+    fun `N1 - STATE_ENDED registra COMPLETE_PLAY de la cancion`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        naturalEnds.emit(NaturalEnd("s1", 100_000L))
+        runCurrent()
+
+        assertThat(types()).containsExactly("COMPLETE_PLAY")
+        assertThat(dao.signals.single().songId).isEqualTo("s1")
+    }
+
+    @Test
+    fun `N2 - STATE_ENDED no registra EARLY_SKIP`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        // Posición baja: si el fin natural se evaluara como skip, sería EARLY_SKIP.
+        positionFlow.value = 10_000L
+        runCurrent()
+
+        naturalEnds.emit(NaturalEnd("s1", 100_000L))
+        runCurrent()
+
+        assertThat(types().count { it == "EARLY_SKIP" }).isEqualTo(0)
+        assertThat(types()).containsExactly("COMPLETE_PLAY")
+    }
+
+    @Test
+    fun `N3 - la misma cancion no duplica COMPLETE_PLAY`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        naturalEnds.emit(NaturalEnd("s1", 100_000L))
+        runCurrent()
+        naturalEnds.emit(NaturalEnd("s1", 100_000L))
+        runCurrent()
+
+        assertThat(types().count { it == "COMPLETE_PLAY" }).isEqualTo(1)
+    }
+
+    @Test
+    fun `N4 - STATE_ENDED sin mediaId conocido no registra nada`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        naturalEnds.emit(NaturalEnd(null, 100_000L))
+        naturalEnds.emit(NaturalEnd("desconocido", 100_000L))
+        runCurrent()
+
+        assertThat(types()).isEmpty()
+    }
+
+    @Test
+    fun `N5 - sin colectores de UI el fin natural sigue registrando`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        naturalEnds.emit(NaturalEnd("s1", 100_000L))
+        runCurrent()
+
+        assertThat(types()).containsExactly("COMPLETE_PLAY")
+    }
+
+    @Test
+    fun `N6 - skip manual no registra fin natural ni duplica`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        positionFlow.value = 10_000L
+        runCurrent()
+        vm.skipNext()
+        runCurrent()
+
+        assertThat(types()).containsExactly("EARLY_SKIP")
+    }
+
+    @Test
+    fun `N7 - fin natural sin duracion del reproductor usa la duracion de la cancion`() =
+        runTest(testDispatcher) {
+            val vm = createViewModel()
+            activeCollectors(vm)
+            vm.playSingleSong(song("s1", durationSeconds = 180L))
+            runCurrent()
+
+            naturalEnds.emit(NaturalEnd("s1", 0L))
+            runCurrent()
+
+            assertThat(types()).containsExactly("COMPLETE_PLAY")
+        }
+
+    @Test
+    fun `N8 - fin natural sin ninguna duracion no registra nada`() = runTest(testDispatcher) {
+        val vm = createViewModel()
+        activeCollectors(vm)
+        vm.playSingleSong(song("s1", durationSeconds = 0L))
+        runCurrent()
+
+        naturalEnds.emit(NaturalEnd("s1", 0L))
         runCurrent()
 
         assertThat(types()).isEmpty()

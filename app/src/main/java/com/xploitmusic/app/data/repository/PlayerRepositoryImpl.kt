@@ -17,6 +17,7 @@ import com.xploitmusic.app.core.playback.playbackCacheKeyFor
 import com.xploitmusic.app.core.media.toMediaMetadata
 import com.xploitmusic.app.core.media.toSongOrNull
 import com.xploitmusic.app.domain.model.Song
+import com.xploitmusic.app.domain.repository.NaturalEnd
 import com.xploitmusic.app.domain.repository.PlayerRepository
 import com.xploitmusic.app.domain.repository.PositionDiscontinuity
 import com.google.common.util.concurrent.ListenableFuture
@@ -246,6 +247,25 @@ class PlayerRepositoryImpl @Inject constructor(
             }
         }
         val controller = getController()
+        controller?.addListener(listener)
+
+        awaitClose { controller?.removeListener(listener) }
+    }
+
+    override val naturalEnd: Flow<NaturalEnd> = observeController {
+        // El controlador se captura al abrir el flujo y se lee DENTRO del
+        // callback: el servicio cambia el MediaItem justo después de ENDED.
+        val controller = getController()
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState != Player.STATE_ENDED) return
+                val mediaId = controller?.currentMediaItem?.mediaId
+                val durationMs = controller?.duration
+                    ?.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                Log.d(TAG, "PlayerRepo: natural end — mediaId='$mediaId' duration=$durationMs")
+                trySend(NaturalEnd(mediaId, durationMs))
+            }
+        }
         controller?.addListener(listener)
 
         awaitClose { controller?.removeListener(listener) }
