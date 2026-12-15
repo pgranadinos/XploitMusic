@@ -222,6 +222,8 @@ class PlayerViewModel @Inject constructor(
     // Track the pre-fetched next song so we can update _currentSong on transition
     private var _prefetchedNextSong: Song? = null
     private var _prefetchJob: Job? = null
+    // Evita encolados duplicados si dos disparadores de prefetch coinciden.
+    private var prefetchInFlight = false
     
     // Performance: Job to debounce heavy DB/Network loads on quick skips
     private var _transitionDebounceJob: Job? = null
@@ -1253,6 +1255,9 @@ class PlayerViewModel @Inject constructor(
                 val addedCount = queueManager.appendAutoplayTracks(selected, limit = 10)
                 Log.d(TAG, "PlayerVM: Appended $addedCount autoplay tracks (${upNext.value.size} upcoming)")
                 autoplayReloadPending = false
+                // El autoplay acaba de agregar la siguiente: encolarla ya en
+                // ExoPlayer sin esperar al debounce de la transición.
+                if (addedCount > 0) launchPrefetch()
             } else {
                 autoplayReloadPending = false
             }
@@ -1312,7 +1317,17 @@ class PlayerViewModel @Inject constructor(
             Log.d(TAG, "PlayerVM: No next song in queue to pre-fetch")
             return
         }
-
+        if (prefetchInFlight) {
+            Log.d(TAG, "PlayerVM: Pre-fetch already in flight; skipping")
+            return
+        }
+        // Si ExoPlayer ya tiene un item siguiente, no duplicarlo.
+        if (playerRepository.hasNextMediaItem()) {
+            Log.d(TAG, "PlayerVM: Next item already queued in ExoPlayer; skipping pre-fetch")
+            return
+        }
+        prefetchInFlight = true
+        try {
         playbackLogManager.log("PREFETCH", "INFO", "PlayerVM prefetchNextSong: resolviendo mediaId=${nextSong.id} '${nextSong.title}'")
         Log.d(TAG, "PlayerVM: Pre-fetching next song: '${nextSong.title}' (${nextSong.id})")
         _prefetchedNextSong = nextSong
@@ -1338,6 +1353,9 @@ class PlayerViewModel @Inject constructor(
             playerRepository.addNextMediaItem(nextUrl, nextSong)
         } else {
             Log.w(TAG, "PlayerVM: ⚠️ Could not pre-fetch stream URL for '${nextSong.title}'")
+        }
+        } finally {
+            prefetchInFlight = false
         }
     }
 

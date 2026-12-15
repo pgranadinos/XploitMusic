@@ -125,6 +125,26 @@ class UpcomingTrackPreloaderTest {
         coVerify(exactly = 0) { streamRepository.getStreamInfo("c") }
     }
 
+    @Test
+    fun `P6 - al agregar autoplay la ventana recalculada incluye la nueva cancion`() = runTest {
+        val realQueue = com.xploitmusic.app.data.repository.QueueManagerImpl()
+        realQueue.setQueue(songs("anchor"), startIndex = 0)
+        val windowPreloader = UpcomingTrackPreloader(
+            queueManager = realQueue,
+            offlineManager = offlineManager,
+            getAudioStreamUseCase = GetAudioStreamUseCase(streamRepository),
+            cacheWriter = writer,
+            playbackLogManager = playbackLogManager
+        )
+
+        windowPreloader.onPlaybackChanged("anchor")?.join()
+
+        realQueue.appendAutoplayTracks(songs("added"), limit = 10)
+        windowPreloader.onPlaybackChanged("anchor")?.join()
+
+        assertThat(writer.cached).contains("added")
+    }
+
     private class RecordingWriter : TrackCacheWriter {
         val cached = mutableListOf<String>()
         val fullyCached = mutableSetOf<String>()

@@ -540,6 +540,17 @@ class XploitMediaService : MediaLibraryService() {
                 saveSession()
             }
         }
+        // El autoplay añade canciones sin evento del reproductor: recalcula la
+        // ventana de precarga en cuanto la cola de próximas crece.
+        serviceScope.launch {
+            var previousUpcoming = queueManager.upNext.value
+            queueManager.upNext.collect { upcoming ->
+                if (upcoming.size > previousUpcoming.size) {
+                    upcomingTrackPreloader.onPlaybackChanged(player.currentMediaItem?.mediaId)
+                }
+                previousUpcoming = upcoming
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {

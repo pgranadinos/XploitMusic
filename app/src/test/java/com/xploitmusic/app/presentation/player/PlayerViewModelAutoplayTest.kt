@@ -27,6 +27,9 @@ class PlayerViewModelAutoplayTest {
 
     private val testDispatcher = StandardTestDispatcher()
     private lateinit var queueManager: QueueManager
+    private lateinit var mockPlayerRepo: com.xploitmusic.app.domain.repository.PlayerRepository
+    private lateinit var mockGetStream: com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase
+    private var queuedNext = 0
     private val mockStreamRepo: com.xploitmusic.app.domain.repository.StreamRepository = mockk(relaxed = true)
     private val networkEventsFlow = MutableSharedFlow<String>(replay = 1)
     private val networkTypeFlow = MutableStateFlow("Wi-Fi")
@@ -59,7 +62,9 @@ class PlayerViewModelAutoplayTest {
         favoritesRepo: com.xploitmusic.app.domain.repository.FavoritesRepository = mockk(relaxed = true),
         offlineMgr: OfflineManager = mockk(relaxed = true)
     ): PlayerViewModel {
+        coEvery { offlineMgr.getOfflineFilePath(any()) } returns null
         val mockPlayerRepo: com.xploitmusic.app.domain.repository.PlayerRepository = mockk(relaxed = true)
+        this.mockPlayerRepo = mockPlayerRepo
         val mockPlaybackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager = mockk(relaxed = true) {
             coEvery { currentNetworkType } returns networkTypeFlow
             coEvery { networkEvents } returns networkEventsFlow
@@ -67,6 +72,7 @@ class PlayerViewModelAutoplayTest {
         val mockAnalyticsLogger: com.xploitmusic.app.core.analytics.XploitAnalyticsLogger = mockk(relaxed = true)
         val mockPlaylistRepo: com.xploitmusic.app.domain.repository.PlaylistRepository = mockk(relaxed = true)
         val mockGetStream = mockk<com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase>(relaxed = true)
+        this.mockGetStream = mockGetStream
         val mockGetLyrics = mockk<com.xploitmusic.app.domain.usecase.GetLyricsUseCase>(relaxed = true)
         val mockToggleFav = mockk<com.xploitmusic.app.domain.usecase.ToggleFavoriteUseCase>(relaxed = true)
         val mockSkipHandler = mockk<SkipHandler>(relaxed = true)
@@ -328,5 +334,86 @@ class PlayerViewModelAutoplayTest {
         // Con seedBias del artista semilla: finalScore = 0.70 * historial + 0.30 * proveedor > 0.30.
         // Sin seedBias (estado anterior): como máximo 0.30 (solo posición del proveedor).
         assertThat(seedArtistCandidate.score).isGreaterThan(0.30)
+    }
+
+    @Test
+    fun `P1a - candidato del autoplay se encola sin esperar el debounce`() = runTest(testDispatcher) {
+        val candidate = song("cand-1")
+        val related = kotlinx.coroutines.CompletableDeferred<Resource<List<Song>>>()
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { related.await() }
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/cand")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } coAnswers { queuedNext > 0 }
+        coEvery { mockPlayerRepo.addNextMediaItem(any(), any()) } coAnswers { queuedNext++ }
+
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        // El autoplay todavía no respondió: nada encolado y sin avanzar el reloj.
+        coVerify(exactly = 0) { mockPlayerRepo.addNextMediaItem(any(), any()) }
+
+        related.complete(Resource.Success(listOf(candidate)))
+        runCurrent()
+
+        coVerify(exactly = 1) { mockPlayerRepo.addNextMediaItem(any(), match { it.id == "cand-1" }) }
+    }
+
+    @Test
+    fun `P2 - autoplay tardio encola al llegar el candidato`() = runTest(testDispatcher) {
+        val related = kotlinx.coroutines.CompletableDeferred<Resource<List<Song>>>()
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { related.await() }
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/cand")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } coAnswers { queuedNext > 0 }
+        coEvery { mockPlayerRepo.addNextMediaItem(any(), any()) } coAnswers { queuedNext++ }
+
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+        advanceTimeBy(1_000L)
+        runCurrent()
+
+        // Pasó 1 s y el autoplay aún no respondió: nada encolado.
+        coVerify(exactly = 0) { mockPlayerRepo.addNextMediaItem(any(), any()) }
+
+        related.complete(Resource.Success(listOf(song("cand-2"))))
+        runCurrent()
+
+        coVerify(exactly = 1) { mockPlayerRepo.addNextMediaItem(any(), match { it.id == "cand-2" }) }
+    }
+
+    @Test
+    fun `P3 - el mismo candidato no se encola dos veces`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(listOf(song("cand-3")))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/cand")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } coAnswers { queuedNext > 0 }
+        coEvery { mockPlayerRepo.addNextMediaItem(any(), any()) } coAnswers { queuedNext++ }
+
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        coVerify(exactly = 1) { mockPlayerRepo.addNextMediaItem(any(), match { it.id == "cand-3" }) }
+    }
+
+    @Test
+    fun `P4 - autoplay sin candidatos no encola nada`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(emptyList())
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockPlayerRepo.addNextMediaItem(any(), any()) } coAnswers { queuedNext++ }
+
+        vm.playSingleSong(song("s1"))
+        runCurrent()
+
+        coVerify(exactly = 0) { mockPlayerRepo.addNextMediaItem(any(), any()) }
     }
 }
