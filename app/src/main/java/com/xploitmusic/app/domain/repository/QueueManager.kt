@@ -42,6 +42,9 @@ interface QueueManager {
     /** IDs of songs added via autoplay recommendation in memory */
     val recommendedIds: StateFlow<Set<String>>
 
+    /** Increments only when setQueue replaces the queue (new playback session) */
+    val queueGeneration: StateFlow<Long>
+
     // ── Queue Manipulation ──
 
     /** Replace the entire queue with [songs], starting at [startIndex] */

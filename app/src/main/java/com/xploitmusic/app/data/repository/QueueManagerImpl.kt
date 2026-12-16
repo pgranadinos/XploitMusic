@@ -38,6 +38,7 @@ class QueueManagerImpl @Inject constructor(
     private val _isShuffleEnabled = MutableStateFlow(false)
     private val _playedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val _recommendedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _queueGeneration = MutableStateFlow(0L)
 
     // Original (unshuffled) order — kept for unshuffle restore
     private var _originalQueue: List<Song> = emptyList()
@@ -54,6 +55,7 @@ class QueueManagerImpl @Inject constructor(
     override val playedIds: Set<String>
         get() = synchronized(_playedIds) { _playedIds.toSet() }
     override val recommendedIds: StateFlow<Set<String>> = _recommendedIds.asStateFlow()
+    override val queueGeneration: StateFlow<Long> = _queueGeneration.asStateFlow()
 
     // ── Queue Manipulation ──
 
@@ -74,6 +76,7 @@ class QueueManagerImpl @Inject constructor(
         _queue.value = ordered
         _currentIndex.value = if (_isShuffleEnabled.value && songs.isNotEmpty()) 0 else idx
         _recommendedIds.value = emptySet()
+        _queueGeneration.value = _queueGeneration.value + 1
         updateCurrent()
         Log.d(TAG, "QueueManager: setQueue(${songs.size} songs, startIndex=$idx)")
     }

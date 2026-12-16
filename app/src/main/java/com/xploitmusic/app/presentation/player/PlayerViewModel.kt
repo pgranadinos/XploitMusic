@@ -76,6 +76,8 @@ class PlayerViewModel @Inject constructor(
     companion object {
         private const val TAG = "XploitDebug"
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 5
+        private const val AUTOPLAY_QUEUE_TARGET = 30
+        private const val AUTOPLAY_RELOAD_THRESHOLD = 3
         private const val EARLY_SKIP_RATIO = 0.30
         private const val SEEK_FORWARD_MIN_MS = 10_000L
         const val MSG_NO_INTERNET = "Sin conexión a internet. Pulsa play al reconectar."
@@ -120,6 +122,9 @@ class PlayerViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyMap())
 
     private var autoplayReloadPending = false
+    // Candidatos de radio ya cargados (hasta POOL_SIZE) para reponer uno a uno sin red.
+    private val autoplayPool = mutableListOf<Song>()
+    private var poolGeneration = 0L
     private var originalPlaylist: List<Song> = emptyList()
 
     // QueueManager keeps this setting alive after the UI lifecycle ends.
@@ -284,10 +289,13 @@ class PlayerViewModel @Inject constructor(
     init {
         skipHandler.attach(this)
 
-        // Observe upNext for autoplay reload threshold (<= 3)
+        // Observe upNext for autoplay replenishment (target 30, legacy threshold <= 3)
         viewModelScope.launch {
             queueManager.upNext.collect { upcoming ->
-                if (queueManager.isAutoplayEnabled.value && upcoming.size <= 3) {
+                val autoplayActive = queueManager.recommendedIds.value.isNotEmpty() || autoplayPool.isNotEmpty()
+                val needsAutoplay = upcoming.size < AUTOPLAY_QUEUE_TARGET &&
+                    (upcoming.size <= AUTOPLAY_RELOAD_THRESHOLD || autoplayActive)
+                if (queueManager.isAutoplayEnabled.value && needsAutoplay) {
                     val seed = queueManager.queue.value.lastOrNull() ?: _currentSong.value ?: return@collect
                     replenishAutoplayQueue(seed)
                 }
@@ -1161,43 +1169,27 @@ class PlayerViewModel @Inject constructor(
      */
     private suspend fun replenishAutoplayQueue(seedSong: Song) {
         if (!queueManager.isAutoplayEnabled.value) return
-        if (queueManager.upNext.value.size > 3) return
+        val upcoming = queueManager.upNext.value
+        val autoplayActive = queueManager.recommendedIds.value.isNotEmpty() || autoplayPool.isNotEmpty()
+        if (upcoming.size >= AUTOPLAY_QUEUE_TARGET) return
+        if (upcoming.size > AUTOPLAY_RELOAD_THRESHOLD && !autoplayActive) return
         if (!queueManager.tryBeginAutoplayReload()) {
             autoplayReloadPending = false
             return
         }
 
         try {
+            // Solo setQueue (nueva reproducción) incrementa queueGeneration; las
+            // alteraciones de cola a mitad de sesión conservan el pool.
+            val generation = queueManager.queueGeneration.value
+            if (generation != poolGeneration) {
+                autoplayPool.clear()
+                poolGeneration = generation
+            }
+
             val seeds = AutoplaySeeds.select(originalPlaylist.ifEmpty { listOf(seedSong) })
             if (seeds.isEmpty()) {
                 autoplayReloadPending = false
-                return
-            }
-
-            val allNewSongs = mutableListOf<Song>()
-            val seenCandidateIds = mutableSetOf<String>()
-            var hadError = false
-
-            for (seed in seeds) {
-                if (allNewSongs.size >= WeightedPoolSelector.POOL_SIZE) break
-                when (val result = streamRepository.getRelatedSongs(seed.id)) {
-                    is Resource.Success -> {
-                        for (song in result.data.orEmpty()) {
-                            if (allNewSongs.size >= WeightedPoolSelector.POOL_SIZE) break
-                            if (seenCandidateIds.add(song.id)) {
-                                allNewSongs.add(song)
-                            }
-                        }
-                    }
-                    is Resource.Error -> {
-                        hadError = true
-                    }
-                    else -> Unit
-                }
-            }
-
-            if (allNewSongs.isEmpty()) {
-                autoplayReloadPending = hadError
                 return
             }
 
@@ -1208,51 +1200,111 @@ class PlayerViewModel @Inject constructor(
                 emptyList()
             }
 
+            val seedBias = seeds.associate { it.artist to 50L } +
+                preferredArtists.associateWith { 100L }
             val random = java.util.Random()
-            val excludedIds = queueManager.playedIds + queueManager.queue.value.map { it.id }
-            var selected = selectFromRadioPool(
-                pool = allNewSongs,
-                seedBias = seeds.associate { it.artist to 50L } + preferredArtists.associateWith { 100L },
-                excludedIds = excludedIds,
-                limit = 10,
-                lastArtist = seedSong.artist,
-                random = random
-            )
+            val desired = AUTOPLAY_QUEUE_TARGET - upcoming.size
+            val excludedBase = queueManager.playedIds + queueManager.queue.value.map { it.id }
+            val lastArtistBase = upcoming.lastOrNull()?.artist
+                ?: queueManager.currentTrack.value?.artist
+                ?: seedSong.artist
 
-            // Incomplete batch rule (Q1): si faltan pistas se pide otra llamada de radio
-            // (solo con red) y el pool nunca pasa de POOL_SIZE candidatos.
-            var extraCalls = 0
-            while (selected.size < 10 && extraCalls < 2 &&
-                allNewSongs.size < WeightedPoolSelector.POOL_SIZE
-            ) {
-                val nextSeed = selected.lastOrNull() ?: break
-                extraCalls++
-                val relatedNext = streamRepository.getRelatedSongs(nextSeed.id)
-                if (relatedNext is Resource.Success && !relatedNext.data.isNullOrEmpty()) {
-                    for (song in relatedNext.data) {
-                        if (allNewSongs.size >= WeightedPoolSelector.POOL_SIZE) break
-                        if (seenCandidateIds.add(song.id)) {
-                            allNewSongs.add(song)
-                        }
+            val selected = mutableListOf<Song>()
+            val seenCandidateIds = autoplayPool.mapTo(mutableSetOf()) { it.id }
+            var candidatesSeen = autoplayPool.size
+
+            fun takeFromPool(limit: Int) {
+                if (limit <= 0 || autoplayPool.isEmpty()) return
+                val lastArtist = selected.lastOrNull()?.artist ?: lastArtistBase
+                val excludedIds = excludedBase + selected.map { it.id }
+                var poolForSelection: List<Song> = autoplayPool
+                // Al reponer una sola pista, evita el artista de la última en cola
+                // si hay alternativa válida. Si el único candidato válido comparte
+                // artista, se conserva (no se descarta la reposición).
+                if (limit == 1) {
+                    val eligible = autoplayPool.filter { it.id !in excludedIds }
+                    val normalizedLast = lastArtist?.trim()?.lowercase(java.util.Locale.ROOT)
+                    val withoutLastArtist = eligible.filter {
+                        it.artist.trim().lowercase(java.util.Locale.ROOT) != normalizedLast
                     }
-                    val currentExcluded = queueManager.playedIds + queueManager.queue.value.map { it.id } + selected.map { it.id }
-                    val moreSelected = selectFromRadioPool(
-                        pool = allNewSongs,
-                        seedBias = mapOf(nextSeed.artist to 50L) + preferredArtists.associateWith { 100L },
-                        excludedIds = currentExcluded,
-                        limit = 10 - selected.size,
-                        lastArtist = selected.lastOrNull()?.artist ?: seedSong.artist,
-                        random = random
-                    )
-                    if (moreSelected.isEmpty()) break
-                    selected = selected + moreSelected
-                } else {
-                    break
+                    poolForSelection = withoutLastArtist.ifEmpty { eligible }
+                }
+                val picked = selectFromRadioPool(
+                    pool = poolForSelection,
+                    seedBias = seedBias,
+                    excludedIds = excludedIds,
+                    limit = limit,
+                    lastArtist = lastArtist,
+                    random = random
+                )
+                if (picked.isNotEmpty()) {
+                    val pickedIds = picked.mapTo(mutableSetOf()) { it.id }
+                    autoplayPool.removeAll { it.id in pickedIds }
+                    selected.addAll(picked)
+                }
+            }
+
+            // 1. Reponer desde el pool ya cargado (sin red).
+            takeFromPool(desired)
+
+            // 2. Si el pool no alcanza, cargar candidatos nuevos hasta POOL_SIZE.
+            var hadError = false
+            if (selected.size < desired) {
+                for (seed in seeds) {
+                    if (candidatesSeen >= WeightedPoolSelector.POOL_SIZE) break
+                    when (val result = streamRepository.getRelatedSongs(seed.id)) {
+                        is Resource.Success -> {
+                            for (song in result.data.orEmpty()) {
+                                if (candidatesSeen >= WeightedPoolSelector.POOL_SIZE) break
+                                if (seenCandidateIds.add(song.id)) {
+                                    autoplayPool.add(song)
+                                    candidatesSeen++
+                                }
+                            }
+                        }
+                        is Resource.Error -> {
+                            hadError = true
+                        }
+                        else -> Unit
+                    }
+                }
+
+                if (autoplayPool.isNotEmpty()) takeFromPool(desired - selected.size)
+
+                if (selected.isEmpty() && autoplayPool.isEmpty()) {
+                    autoplayReloadPending = hadError
+                    return
+                }
+
+                // Incomplete batch rule (Q1): si faltan pistas se pide otra llamada de radio
+                // (solo con red) y el pool nunca pasa de POOL_SIZE candidatos.
+                var extraCalls = 0
+                while (selected.size < desired && extraCalls < 2 &&
+                    candidatesSeen < WeightedPoolSelector.POOL_SIZE
+                ) {
+                    val nextSeed = selected.lastOrNull() ?: break
+                    extraCalls++
+                    val relatedNext = streamRepository.getRelatedSongs(nextSeed.id)
+                    if (relatedNext is Resource.Success && !relatedNext.data.isNullOrEmpty()) {
+                        var addedAny = false
+                        for (song in relatedNext.data) {
+                            if (candidatesSeen >= WeightedPoolSelector.POOL_SIZE) break
+                            if (seenCandidateIds.add(song.id)) {
+                                autoplayPool.add(song)
+                                candidatesSeen++
+                                addedAny = true
+                            }
+                        }
+                        if (!addedAny) break
+                        takeFromPool(desired - selected.size)
+                    } else {
+                        break
+                    }
                 }
             }
 
             if (selected.isNotEmpty()) {
-                val addedCount = queueManager.appendAutoplayTracks(selected, limit = 10)
+                val addedCount = queueManager.appendAutoplayTracks(selected, limit = AUTOPLAY_QUEUE_TARGET)
                 Log.d(TAG, "PlayerVM: Appended $addedCount autoplay tracks (${upNext.value.size} upcoming)")
                 autoplayReloadPending = false
                 // El autoplay acaba de agregar la siguiente: encolarla ya en

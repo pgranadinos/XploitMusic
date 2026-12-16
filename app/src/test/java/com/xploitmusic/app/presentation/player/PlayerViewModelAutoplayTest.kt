@@ -37,6 +37,9 @@ class PlayerViewModelAutoplayTest {
     private fun song(id: String, title: String = "Song $id", artist: String = "Artist"): Song =
         Song(id, title, artist, "", 180)
 
+    private fun recommendationPool(count: Int = 60): List<Song> =
+        (1..count).map { i -> song("pool-$i", "Pool $i", "Artist ${((i - 1) % 6) + 1}") }
+
     private fun downloadedTrack(songId: String, status: String): DownloadedTrackEntity =
         DownloadedTrackEntity(
             songId = songId,
@@ -415,5 +418,212 @@ class PlayerViewModelAutoplayTest {
         runCurrent()
 
         coVerify(exactly = 0) { mockPlayerRepo.addNextMediaItem(any(), any()) }
+    }
+
+    @Test
+    fun `Q1a - la cola de recomendaciones queda en 30 tras el arranque`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artist 0"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value).hasSize(30)
+    }
+
+    @Test
+    fun `Q2a - al consumir una cancion se repone una nueva sin red adicional`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artist 0"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value).hasSize(30)
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+        val beforeIds = queueManager.upNext.value.map { it.id }
+
+        vm.skipNext()
+        advanceTimeBy(100L)
+        runCurrent()
+
+        val afterIds = queueManager.upNext.value.map { it.id }
+        assertThat(afterIds).hasSize(30)
+        assertThat(afterIds.toSet()).hasSize(30)
+        assertThat(afterIds.filter { it !in beforeIds }).hasSize(1)
+        assertThat(beforeIds.filter { it !in afterIds }).hasSize(1)
+        // El pool ya cargado abastece la reposición: no hay llamada de red por consumo.
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+    }
+
+    @Test
+    fun `Q3a - la cola de 30 no tiene duplicados ni artista repetido seguido`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artist 0"))
+        runCurrent()
+
+        val upcoming = queueManager.upNext.value
+        assertThat(upcoming).hasSize(30)
+        val ids = upcoming.map { it.id }
+        assertThat(ids.toSet()).hasSize(30)
+
+        val fullQueue = listOfNotNull(vm.currentSong.value) + upcoming
+        val repeatedArtistPairs = fullQueue.zipWithNext().count { (a, b) ->
+            a.artist.trim().lowercase() == b.artist.trim().lowercase()
+        }
+        assertThat(repeatedArtistPairs).isEqualTo(0)
+    }
+
+    @Test
+    fun `Q4a - si el pool se agota la cola no pasa de lo que hay`() = runTest(testDispatcher) {
+        val available = (1..7).map { i -> song("small-$i", "Small $i", "Artist $i") }
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(available)
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artist 0"))
+        runCurrent()
+
+        val ids = queueManager.upNext.value.map { it.id }
+        assertThat(ids.size).isLessThan(30)
+        assertThat(ids.toSet()).isEqualTo(available.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `Q5 - una sesion nueva no hereda el pool de la radio anterior`() = runTest(testDispatcher) {
+        var response = recommendationPool(60)
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { Resource.Success(response) }
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed-1", "Seed 1", "Artist 0"))
+        runCurrent()
+        val firstIds = queueManager.upNext.value.map { it.id }.toSet()
+        assertThat(firstIds).hasSize(30)
+        assertThat(firstIds.all { it.startsWith("pool-") }).isTrue()
+
+        response = (1..60).map { i ->
+            song("other-$i", "Other $i", "Other Artist ${((i - 1) % 6) + 1}")
+        }
+        vm.playSingleSong(song("seed-2", "Seed 2", "Artist 0"))
+        runCurrent()
+
+        val secondIds = queueManager.upNext.value.map { it.id }
+        assertThat(secondIds).hasSize(30)
+        assertThat(secondIds.all { it.startsWith("other-") }).isTrue()
+        assertThat(secondIds.toSet().intersect(firstIds)).isEmpty()
+    }
+
+    @Test
+    fun `Q6 - reposicion con un solo candidato valido del mismo artista no se descarta`() = runTest(testDispatcher) {
+        val initialPool = (1..30).map { i ->
+            song("base-$i", "Base $i", "Artist ${((i - 1) % 6) + 1}")
+        }
+        var response = initialPool
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { Resource.Success(response) }
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artist 0"))
+        runCurrent()
+        assertThat(queueManager.upNext.value).hasSize(30)
+
+        val lastArtist = queueManager.upNext.value.last().artist
+        val excludedId = queueManager.upNext.value.first().id
+        response = listOf(
+            song("valid-same-artist", "Valid Same", lastArtist),
+            song(excludedId, "Excluded Diff", "Different Artist X")
+        )
+
+        vm.skipNext()
+        advanceTimeBy(100L)
+        runCurrent()
+
+        val ids = queueManager.upNext.value.map { it.id }
+        assertThat(ids).hasSize(30)
+        assertThat(ids).contains("valid-same-artist")
+    }
+
+    @Test
+    fun `Q7a - alterar la cola a mitad de sesion no vacia el pool ni pide red`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSong(
+            song("seed", "Seed", "Artist 0"),
+            listOf(song("seed", "Seed", "Artist 0"), song("second", "Second", "Artist 1"))
+        )
+        runCurrent()
+        assertThat(queueManager.upNext.value).hasSize(30)
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+
+        vm.skipNext()
+        advanceTimeBy(100L)
+        runCurrent()
+        assertThat(queueManager.currentTrack.value?.id).isEqualTo("second")
+        assertThat(queueManager.upNext.value).hasSize(30)
+
+        // La canción actual ("second") no está en recommendedIds: clearUpcoming lo vacía.
+        queueManager.clearUpcoming()
+        assertThat(queueManager.recommendedIds.value).isEmpty()
+        runCurrent()
+        assertThat(queueManager.upNext.value).hasSize(30)
+        assertThat(queueManager.upNext.value.all { it.id.startsWith("pool-") }).isTrue()
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+    }
+
+    @Test
+    fun `Q8a - un setQueue de una radio nueva no hereda el pool anterior`() = runTest(testDispatcher) {
+        var response = recommendationPool(60)
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { Resource.Success(response) }
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSong(song("seed-a", "Seed A", "Artist A"), listOf(song("seed-a", "Seed A", "Artist A")))
+        runCurrent()
+        val idsA = queueManager.upNext.value.map { it.id }.toSet()
+        assertThat(idsA).hasSize(30)
+        assertThat(idsA.all { it.startsWith("pool-") }).isTrue()
+
+        response = (1..60).map { i ->
+            song("radio-b-$i", "Radio B $i", "Artist B ${((i - 1) % 6) + 1}")
+        }
+        vm.playSong(song("seed-b", "Seed B", "Artist B"), listOf(song("seed-b", "Seed B", "Artist B")))
+        runCurrent()
+
+        val idsB = queueManager.upNext.value.map { it.id }
+        assertThat(idsB).hasSize(30)
+        assertThat(idsB.all { it.startsWith("radio-b-") }).isTrue()
+        assertThat(idsB.filter { it in idsA }).isEmpty()
     }
 }
