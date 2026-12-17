@@ -235,11 +235,21 @@ class QueueManagerImpl @Inject constructor(
         val q = _queue.value
         if (index < 0 || index >= q.size) return null
 
-        val reordered = q.drop(index) + q.take(index)
-        _queue.value = reordered
+        val removed = q.take(index)
+        val kept = q.drop(index)
+        val keptIds = kept.mapTo(mutableSetOf()) { it.id }
+        if (removed.isNotEmpty()) {
+            removed.forEach { song -> _playedIds.add(song.id) }
+            _recommendedIds.value = _recommendedIds.value.filterTo(mutableSetOf()) { it in keptIds }
+        }
+        _queue.value = kept
         _currentIndex.value = 0
+        _originalQueue = if (_isShuffleEnabled.value) {
+            _originalQueue.filter { it.id in keptIds }
+        } else {
+            kept
+        }
         updateCurrent()
-        if (!_isShuffleEnabled.value) _originalQueue = reordered
         Log.d(TAG, "QueueManager: jumpAndReorder to index $index ('${_currentTrack.value?.title}')")
         return _currentTrack.value
     }

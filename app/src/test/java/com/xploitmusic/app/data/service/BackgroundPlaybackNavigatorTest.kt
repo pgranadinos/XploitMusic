@@ -413,4 +413,23 @@ class BackgroundPlaybackNavigatorTest {
         coVerify(exactly = 1) { playerRepository.prepare(playbackCacheUriFor("2"), cached) }
         coVerify(exactly = 1) { playerRepository.play() }
     }
+
+    @Test
+    fun `automatic next after jumping to C plays D without A or B`() = runTest {
+        val songs = listOf(song("A"), song("B"), song("C"), song("D"), song("E"))
+        queueManager.setQueue(songs, 0)
+        queueManager.jumpAndReorder(2)
+        coEvery { getAudioStream("D") } returns Resource.Success("https://audio/D")
+
+        navigator.navigateAutomatically()
+
+        assertThat(queueManager.currentTrack.value?.id).isEqualTo("D")
+        assertThat(queueManager.queue.value.map { it.id })
+            .containsExactly("C", "D", "E").inOrder()
+        assertThat(queueManager.queue.value.map { it.id }).containsNoneOf("A", "B")
+        assertThat(queueManager.upNext.value.map { it.id }).containsExactly("E").inOrder()
+        coVerify(exactly = 1) { playerRepository.prepare("https://audio/D", songs[3]) }
+        coVerify(atLeast = 1) { playerRepository.play() }
+        coVerify(exactly = 1) { playerRepository.awaitPlaybackStarted("D") }
+    }
 }

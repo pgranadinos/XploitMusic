@@ -269,7 +269,7 @@ class QueueManagerImplTest {
     }
 
     @Test
-    fun `jumpAndReorder rotates queue bringing tapped song to front`() {
+    fun `jumpAndReorder starts the queue at tapped song and drops earlier songs`() {
         val songs = listOf(song("1"), song("2"), song("3"), song("4"))
         queueManager.setQueue(songs, startIndex = 0)
 
@@ -277,7 +277,8 @@ class QueueManagerImplTest {
 
         assertThat(result?.id).isEqualTo("3")
         assertThat(queueManager.currentIndex.value).isEqualTo(0)
-        assertThat(queueManager.queue.value.map { it.id }).isEqualTo(listOf("3", "4", "1", "2"))
+        assertThat(queueManager.queue.value.map { it.id }).isEqualTo(listOf("3", "4"))
+        assertThat(queueManager.upNext.value.map { it.id }).isEqualTo(listOf("4"))
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -540,5 +541,89 @@ class QueueManagerImplTest {
         queueManager.clearUpcoming()
 
         assertThat(queueManager.recommendedIds.value).containsExactly("rec1")
+    }
+
+    // Q-A1 .. Q-A6: jump removes the previous songs from the queue
+
+    @Test
+    fun `Q-A1 jumping to index 2 plays C and upNext is only D E`() {
+        queueManager.setQueue(
+            listOf(song("A"), song("B"), song("C"), song("D"), song("E")),
+            startIndex = 0
+        )
+
+        val result = queueManager.jumpAndReorder(2)
+
+        assertThat(result?.id).isEqualTo("C")
+        assertThat(queueManager.currentTrack.value?.id).isEqualTo("C")
+        assertThat(queueManager.currentIndex.value).isEqualTo(0)
+        assertThat(queueManager.upNext.value.map { it.id }).containsExactly("D", "E").inOrder()
+        assertThat(queueManager.queue.value.map { it.id }).containsExactly("C", "D", "E").inOrder()
+    }
+
+    @Test
+    fun `Q-A2 natural end of C plays D and A B never reappear`() {
+        queueManager.setQueue(
+            listOf(song("A"), song("B"), song("C"), song("D"), song("E")),
+            startIndex = 0
+        )
+        queueManager.jumpAndReorder(2)
+
+        val next = queueManager.skipToNext()
+
+        assertThat(next?.id).isEqualTo("D")
+        assertThat(queueManager.currentTrack.value?.id).isEqualTo("D")
+        assertThat(queueManager.upNext.value.map { it.id }).containsExactly("E").inOrder()
+        assertThat(queueManager.queue.value.map { it.id }).containsExactly("C", "D", "E").inOrder()
+    }
+
+    @Test
+    fun `Q-A4 jumping to index 0 leaves the queue unchanged`() {
+        val songs = listOf(song("A"), song("B"), song("C"), song("D"), song("E"))
+        queueManager.setQueue(songs, startIndex = 0)
+
+        val result = queueManager.jumpAndReorder(0)
+
+        assertThat(result?.id).isEqualTo("A")
+        assertThat(queueManager.currentIndex.value).isEqualTo(0)
+        assertThat(queueManager.queue.value.map { it.id })
+            .containsExactly("A", "B", "C", "D", "E").inOrder()
+        assertThat(queueManager.upNext.value.map { it.id })
+            .containsExactly("B", "C", "D", "E").inOrder()
+    }
+
+    @Test
+    fun `Q-A5 songs that left the queue stay in played history`() {
+        queueManager.setQueue(
+            listOf(song("A"), song("B"), song("C"), song("D"), song("E")),
+            startIndex = 0
+        )
+
+        queueManager.jumpAndReorder(2)
+        queueManager.skipToNext()
+
+        assertThat(queueManager.playedIds).contains("A")
+        assertThat(queueManager.playedIds).contains("B")
+        assertThat(queueManager.playedIds).contains("C")
+    }
+
+    @Test
+    fun `Q-A6 autoplay replenishment does not re-add songs played in the session`() {
+        queueManager.setQueue(
+            listOf(song("A"), song("B"), song("C"), song("D"), song("E")),
+            startIndex = 0
+        )
+        queueManager.jumpAndReorder(2)
+
+        val added = queueManager.appendAutoplayTracks(
+            listOf(song("A"), song("B"), song("C"), song("D"), song("E"), song("F"), song("G")),
+            limit = 10
+        )
+
+        assertThat(added).isEqualTo(2)
+        assertThat(queueManager.queue.value.map { it.id })
+            .containsExactly("C", "D", "E", "F", "G").inOrder()
+        assertThat(queueManager.upNext.value.map { it.id })
+            .containsExactly("D", "E", "F", "G").inOrder()
     }
 }

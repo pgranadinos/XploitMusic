@@ -76,7 +76,7 @@ interface QueueManager {
     /** Jump to a specific index. Returns the [Song] or null */
     fun skipToIndex(index: Int): Song?
 
-    /** Jump to index and reorder queue (rotate items before index to the end) */
+    /** Jump to [index]: the queue starts at the chosen song; earlier songs leave the queue and are added to [playedIds]. */
     fun jumpAndReorder(index: Int): Song?
 
     // ── Modes ──
