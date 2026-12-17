@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
@@ -289,14 +290,18 @@ class PlayerViewModel @Inject constructor(
     init {
         skipHandler.attach(this)
 
-        // Observe upNext for autoplay replenishment (target 30, legacy threshold <= 3)
+        // Observe upNext for autoplay replenishment (target 30, legacy threshold <= 3).
+        // Se combina con el flag para decidir con su última emisión (la de DataStore):
+        // collectLatest cancela una reposición en curso si el flag cambia a false.
         viewModelScope.launch {
-            queueManager.upNext.collect { upcoming ->
+            combine(queueManager.upNext, queueManager.isAutoplayEnabled) { upcoming, enabled ->
+                upcoming to enabled
+            }.collectLatest { (upcoming, autoplayEnabled) ->
                 val autoplayActive = queueManager.recommendedIds.value.isNotEmpty() || autoplayPool.isNotEmpty()
                 val needsAutoplay = upcoming.size < AUTOPLAY_QUEUE_TARGET &&
                     (upcoming.size <= AUTOPLAY_RELOAD_THRESHOLD || autoplayActive)
-                if (queueManager.isAutoplayEnabled.value && needsAutoplay) {
-                    val seed = queueManager.queue.value.lastOrNull() ?: _currentSong.value ?: return@collect
+                if (autoplayEnabled && needsAutoplay) {
+                    val seed = queueManager.queue.value.lastOrNull() ?: _currentSong.value ?: return@collectLatest
                     replenishAutoplayQueue(seed)
                 }
             }
@@ -1168,7 +1173,9 @@ class PlayerViewModel @Inject constructor(
      * - First song guaranteed to be from a different artist than the current one
      */
     private suspend fun replenishAutoplayQueue(seedSong: Song) {
-        if (!queueManager.isAutoplayEnabled.value) return
+        // Se consume la primera emisión del flag antes de decidir: el valor
+        // autoritativo llega de DataStore de forma asíncrona.
+        if (!queueManager.isAutoplayEnabled.first()) return
         val upcoming = queueManager.upNext.value
         val autoplayActive = queueManager.recommendedIds.value.isNotEmpty() || autoplayPool.isNotEmpty()
         if (upcoming.size >= AUTOPLAY_QUEUE_TARGET) return
@@ -1269,6 +1276,12 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
 
+                // El flag pudo apagarse durante las llamadas de red: no seguir reponiendo.
+                if (!queueManager.isAutoplayEnabled.value) {
+                    autoplayReloadPending = false
+                    return
+                }
+
                 if (autoplayPool.isNotEmpty()) takeFromPool(desired - selected.size)
 
                 if (selected.isEmpty() && autoplayPool.isEmpty()) {
@@ -1285,6 +1298,8 @@ class PlayerViewModel @Inject constructor(
                     val nextSeed = selected.lastOrNull() ?: break
                     extraCalls++
                     val relatedNext = streamRepository.getRelatedSongs(nextSeed.id)
+                    // Rechequeo tras la suspensión: si DataStore apagó el flag, no seguir.
+                    if (!queueManager.isAutoplayEnabled.value) break
                     if (relatedNext is Resource.Success && !relatedNext.data.isNullOrEmpty()) {
                         var addedAny = false
                         for (song in relatedNext.data) {
@@ -1303,7 +1318,9 @@ class PlayerViewModel @Inject constructor(
                 }
             }
 
-            if (selected.isNotEmpty()) {
+            // Último rechequeo antes de tocar la cola: si el flag se apagó durante
+            // cualquier suspensión, no se añade nada.
+            if (selected.isNotEmpty() && queueManager.isAutoplayEnabled.value) {
                 val addedCount = queueManager.appendAutoplayTracks(selected, limit = AUTOPLAY_QUEUE_TARGET)
                 Log.d(TAG, "PlayerVM: Appended $addedCount autoplay tracks (${upNext.value.size} upcoming)")
                 autoplayReloadPending = false
@@ -1311,8 +1328,13 @@ class PlayerViewModel @Inject constructor(
                 // ExoPlayer sin esperar al debounce de la transición.
                 if (addedCount > 0) launchPrefetch()
             } else {
+                if (selected.isNotEmpty()) {
+                    Log.d(TAG, "PlayerVM: Autoplay disabled during replenish; discarding ${selected.size} tracks")
+                }
                 autoplayReloadPending = false
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "PlayerVM: Autoplay reload failed due to network/error: ${e.message}")
             autoplayReloadPending = true // Mark reload pending on network failure (Q4)

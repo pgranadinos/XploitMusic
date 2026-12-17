@@ -1,11 +1,16 @@
 package com.xploitmusic.app.presentation.player
 
 import com.google.common.truth.Truth.assertThat
+import androidx.media3.common.Player
+import com.xploitmusic.app.core.playback.PlaybackCacheIndex
+import com.xploitmusic.app.core.playback.TrackCacheWriter
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.model.SongOrigin
 import com.xploitmusic.app.domain.repository.QueueManager
 import com.xploitmusic.app.data.repository.QueueManagerImpl
 import com.xploitmusic.app.core.util.Resource
+import com.xploitmusic.app.data.service.BackgroundPlaybackNavigator
+import com.xploitmusic.app.data.service.PlaybackEndListener
 import com.xploitmusic.app.data.service.SkipHandler
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.domain.recommendation.WeightedPoolSelector
@@ -63,10 +68,14 @@ class PlayerViewModelAutoplayTest {
     private fun createViewModel(
         streamRepo: com.xploitmusic.app.domain.repository.StreamRepository = mockStreamRepo,
         favoritesRepo: com.xploitmusic.app.domain.repository.FavoritesRepository = mockk(relaxed = true),
-        offlineMgr: OfflineManager = mockk(relaxed = true)
+        offlineMgr: OfflineManager = mockk(relaxed = true),
+        getStreamUseCase: com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase? = null,
+        playerRepo: com.xploitmusic.app.domain.repository.PlayerRepository? = null,
+        skipHandler: SkipHandler? = null
     ): PlayerViewModel {
         coEvery { offlineMgr.getOfflineFilePath(any()) } returns null
-        val mockPlayerRepo: com.xploitmusic.app.domain.repository.PlayerRepository = mockk(relaxed = true)
+        val mockPlayerRepo: com.xploitmusic.app.domain.repository.PlayerRepository =
+            playerRepo ?: mockk(relaxed = true)
         this.mockPlayerRepo = mockPlayerRepo
         val mockPlaybackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager = mockk(relaxed = true) {
             coEvery { currentNetworkType } returns networkTypeFlow
@@ -74,11 +83,12 @@ class PlayerViewModelAutoplayTest {
         }
         val mockAnalyticsLogger: com.xploitmusic.app.core.analytics.XploitAnalyticsLogger = mockk(relaxed = true)
         val mockPlaylistRepo: com.xploitmusic.app.domain.repository.PlaylistRepository = mockk(relaxed = true)
-        val mockGetStream = mockk<com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase>(relaxed = true)
+        val mockGetStream = getStreamUseCase
+            ?: mockk<com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase>(relaxed = true)
         this.mockGetStream = mockGetStream
         val mockGetLyrics = mockk<com.xploitmusic.app.domain.usecase.GetLyricsUseCase>(relaxed = true)
         val mockToggleFav = mockk<com.xploitmusic.app.domain.usecase.ToggleFavoriteUseCase>(relaxed = true)
-        val mockSkipHandler = mockk<SkipHandler>(relaxed = true)
+        val mockSkipHandler = skipHandler ?: mockk<SkipHandler>(relaxed = true)
 
         return PlayerViewModel(
             playerRepository = mockPlayerRepo,
@@ -625,5 +635,168 @@ class PlayerViewModelAutoplayTest {
         assertThat(idsB).hasSize(30)
         assertThat(idsB.all { it.startsWith("radio-b-") }).isTrue()
         assertThat(idsB.filter { it in idsA }).isEmpty()
+    }
+
+    @Test
+    fun `QA-b - natural end after playQueueItem plays D without A or B`() = runTest(testDispatcher) {
+        val songs = listOf(song("A"), song("B"), song("C"), song("D"), song("E"))
+
+        val mediaTransitions = MutableSharedFlow<String?>(extraBufferCapacity = 16)
+        val playerRepo = mockk<com.xploitmusic.app.domain.repository.PlayerRepository>(relaxed = true)
+        every { playerRepo.mediaItemTransition } returns mediaTransitions
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(emptyList())
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+        val offlineMgr = mockk<OfflineManager>(relaxed = true)
+        coEvery { offlineMgr.getOfflineFilePath(any()) } returns null
+        val cacheWriter = mockk<TrackCacheWriter>(relaxed = true)
+        every { cacheWriter.isFullyCached(any()) } returns false
+        val streamUseCase =
+            mockk<com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase>(relaxed = true)
+
+        queueManager.setQueue(songs, startIndex = 0)
+        val navigator = BackgroundPlaybackNavigator(
+            playerRepository = playerRepo,
+            queueManager = queueManager,
+            favoritesRepository = favoritesRepo,
+            getAudioStreamUseCase = streamUseCase,
+            streamRepository = mockStreamRepo,
+            offlineManager = offlineMgr,
+            playbackLogManager = mockk(relaxed = true),
+            trackCacheWriter = cacheWriter,
+            playbackCacheIndex = PlaybackCacheIndex()
+        )
+        val realSkipHandler = SkipHandler(navigator)
+        coEvery { mockStreamRepo.getRelatedSongs(any()) } returns Resource.Success(emptyList())
+
+        val vm = createViewModel(
+            streamRepo = mockStreamRepo,
+            favoritesRepo = favoritesRepo,
+            offlineMgr = offlineMgr,
+            getStreamUseCase = streamUseCase,
+            playerRepo = playerRepo,
+            skipHandler = realSkipHandler
+        )
+        coEvery { mockGetStream(any()) } returns Resource.Success("https://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+        runCurrent()
+
+        vm.playQueueItem(1)
+        runCurrent()
+        assertThat(queueManager.currentTrack.value?.id).isEqualTo("C")
+        assertThat(vm.currentSong.value?.id).isEqualTo("C")
+        assertThat(queueManager.upNext.value.map { it.id }).containsExactly("D", "E").inOrder()
+
+        PlaybackEndListener { realSkipHandler.requestAutomaticNext() }
+            .onPlaybackStateChanged(Player.STATE_ENDED)
+        advanceTimeBy(100L)
+        runCurrent()
+
+        assertThat(queueManager.currentTrack.value?.id).isEqualTo("D")
+        assertThat(queueManager.upNext.value.map { it.id }).containsExactly("E").inOrder()
+        assertThat(queueManager.queue.value.map { it.id }).containsExactly("C", "D", "E").inOrder()
+        assertThat(queueManager.queue.value.map { it.id }).containsNoneOf("A", "B")
+        coVerify(exactly = 1) { playerRepo.prepare("https://audio/track", songs[3]) }
+        coVerify(exactly = 1) { playerRepo.awaitPlaybackStarted("D") }
+
+        mediaTransitions.emit("D")
+        runCurrent()
+        assertThat(vm.currentSong.value?.id).isEqualTo("D")
+    }
+
+    @Test
+    fun `R1 - flag persistido false emitido tras setQueue no repone autoplay al restaurar`() = runTest(testDispatcher) {
+        // El flag arranca con el initialValue=true y DataStore emite el valor persistido
+        // (false) de forma asincrona, despues de que setQueue ya disparo la reposicion.
+        val settings = com.xploitmusic.app.data.local.InMemoryAutoplaySettings(initialValue = true)
+        queueManager = QueueManagerImpl(settings)
+        val related = kotlinx.coroutines.CompletableDeferred<Resource<List<Song>>>()
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { related.await() }
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        // Restauracion de sesion: A actual con 2 proximas (B, C).
+        queueManager.setQueue(listOf(song("A"), song("B"), song("C")), startIndex = 0)
+        runCurrent()
+        // La reposicion arranco con el initialValue=true antes de la emision de DataStore.
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+
+        // DataStore emite el valor persistido false durante la busqueda de relacionadas.
+        settings.setEnabled(false)
+        runCurrent()
+
+        related.complete(Resource.Success((1..5).map { song("rel-$it") }))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).containsExactly("B", "C").inOrder()
+        // Sin busqueda adicional de relacionadas una vez apagado el flag.
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+    }
+
+    @Test
+    fun `R2 - flag cambia a false durante la busqueda de relacionadas no anade pistas`() = runTest(testDispatcher) {
+        val settings = com.xploitmusic.app.data.local.InMemoryAutoplaySettings(initialValue = true)
+        queueManager = QueueManagerImpl(settings)
+        val related = kotlinx.coroutines.CompletableDeferred<Resource<List<Song>>>()
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { related.await() }
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        queueManager.setQueue(listOf(song("A"), song("B"), song("C")), startIndex = 0)
+        runCurrent()
+        // Al empezar la reposicion el flag estaba en true.
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+
+        settings.setEnabled(false)
+        related.complete(Resource.Success(recommendationPool(60)))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).containsExactly("B", "C").inOrder()
+    }
+
+    @Test
+    fun `R4 - flag persistido true la restauracion si repone autoplay`() = runTest(testDispatcher) {
+        val settings = com.xploitmusic.app.data.local.InMemoryAutoplaySettings(initialValue = true)
+        queueManager = QueueManagerImpl(settings)
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        queueManager.setQueue(listOf(song("A"), song("B"), song("C")), startIndex = 0)
+        runCurrent()
+
+        assertThat(queueManager.upNext.value).hasSize(30)
+    }
+
+    @Test
+    fun `R5 - cancelacion durante la busqueda relanza CancellationException y deja pending en false`() = runTest(testDispatcher) {
+        val settings = com.xploitmusic.app.data.local.InMemoryAutoplaySettings(initialValue = true)
+        queueManager = QueueManagerImpl(settings)
+        val related = kotlinx.coroutines.CompletableDeferred<Resource<List<Song>>>()
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } coAnswers { related.await() }
+
+        val vm = createViewModel(streamRepo)
+
+        queueManager.setQueue(listOf(song("A"), song("B"), song("C")), startIndex = 0)
+        runCurrent()
+        coVerify(exactly = 1) { streamRepo.getRelatedSongs(any()) }
+
+        // El flag se apaga durante getRelatedSongs: collectLatest cancela la reposicion.
+        settings.setEnabled(false)
+        runCurrent()
+
+        val pendingField = vm.javaClass.getDeclaredField("autoplayReloadPending")
+        pendingField.isAccessible = true
+        assertThat(pendingField.getBoolean(vm)).isFalse()
     }
 }
