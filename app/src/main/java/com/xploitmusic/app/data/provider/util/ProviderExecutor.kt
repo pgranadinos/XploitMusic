@@ -47,6 +47,14 @@ internal fun mapToProviderError(providerId: String, e: Exception): ProviderError
         return ProviderError.FatalError(providerId, e.message ?: "JSON malformado")
     }
 
+    // NewPipeExtractor señala el contenido con edad restringida con su propia excepción.
+    // Se detecta por nombre para no acoplar este paquete a la librería del extractor.
+    val esEdadRestringida = generateSequence<Throwable>(e) { it.cause }
+        .any { it::class.java.simpleName == "AgeRestrictedContentException" }
+    if (esEdadRestringida) {
+        return ProviderError.AgeRestricted(providerId)
+    }
+
     return when (e) {
         is ProviderError -> e
         is TimeoutCancellationException -> ProviderError.NetworkIssue(providerId, e)

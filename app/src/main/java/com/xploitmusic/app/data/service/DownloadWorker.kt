@@ -15,7 +15,10 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.local.dao.DownloadDao
+import com.xploitmusic.app.data.provider.resolvePlayableStreamUrl
 import com.xploitmusic.app.data.repository.OfflineManager
+import com.xploitmusic.app.domain.model.Song
+import com.xploitmusic.app.domain.provider.ProviderError
 import com.xploitmusic.app.domain.repository.StreamRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -114,9 +117,22 @@ class DownloadWorker @AssistedInject constructor(
             }
         }
 
-        val targetUrl = (streamResult as? Resource.Success)?.data
+        val targetUrl = streamRepository.resolvePlayableStreamUrl(
+            song = Song(
+                id = track.songId,
+                title = track.title,
+                artist = track.artist,
+                thumbnailUrl = track.thumbnailUrl,
+                durationSeconds = track.durationSeconds
+            ),
+            result = streamResult
+        )
         if (targetUrl.isNullOrBlank()) {
-            val reason = (streamResult as? Resource.Error)?.message ?: "Stream no disponible"
+            val reason = when {
+                (streamResult as? Resource.Error)?.let { ProviderError.isAgeRestricted(it.message) } == true ->
+                    "Contenido restringido por edad"
+                else -> (streamResult as? Resource.Error)?.message ?: "Stream no disponible"
+            }
             Log.e(TAG, "DownloadWorker: No audio stream found for $songId")
             downloadDao.updateProgress(songId, "FAILED", 0)
             if (runAttemptCount < 3) {

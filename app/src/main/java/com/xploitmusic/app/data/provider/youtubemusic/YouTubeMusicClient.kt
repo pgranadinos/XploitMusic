@@ -1,5 +1,6 @@
 package com.xploitmusic.app.data.provider.youtubemusic
 
+import com.xploitmusic.app.data.provider.SearchRelevance
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.model.CountryChart
 import com.xploitmusic.app.domain.model.LatamCountry
@@ -35,11 +36,30 @@ class YouTubeMusicClient @Inject constructor(
     @Volatile private var visitorLookupFinished = false
 
     suspend fun searchSongs(query: String): List<Song> {
-        val body = JsonObject().apply {
-            addProperty("query", query)
-            addProperty("params", SONG_SEARCH_PARAMS)
+        // Fase 1: catálogo oficial de canciones (filtro ATV), como antes.
+        val official = parser.parseSearchSongs(
+            post("search", searchBody(query, SONG_SEARCH_PARAMS), DEFAULT_REGION)
+        )
+        if (official.isNotEmpty() && SearchRelevance.matches(query, official)) {
+            return official
         }
-        return parser.parseSearchSongs(post("search", body, DEFAULT_REGION))
+
+        // Fase 2: búsqueda general sin filtro. Acepta vídeos oficiales (OMV) y
+        // subidas de usuario (UGC) como último recurso para artistas que no
+        // tienen ficha de canción en YouTube Music ("Arcangel", por ejemplo).
+        // La canción que cubre toda la consulta se coloca primero.
+        return SearchRelevance.rank(
+            query,
+            parser.parseSearchSongs(
+                post("search", searchBody(query, params = null), DEFAULT_REGION),
+                allowUserUploads = true
+            )
+        )
+    }
+
+    private fun searchBody(query: String, params: String?): JsonObject = JsonObject().apply {
+        addProperty("query", query)
+        if (params != null) addProperty("params", params)
     }
 
     suspend fun getTrack(videoId: String): Song =

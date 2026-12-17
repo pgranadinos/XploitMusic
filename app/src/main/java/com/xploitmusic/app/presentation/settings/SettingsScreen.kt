@@ -42,8 +42,9 @@ fun SettingsScreen(
     val context = LocalContext.current
     val isAutoplayEnabled by viewModel.isAutoplayEnabled.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
-    val shareMode by viewModel.shareMode.collectAsState()
     val downloadNetwork by downloadNetworkViewModel.preference.collectAsState()
+    val shareMode by viewModel.shareMode.collectAsState()
+    val shareClipSeconds by viewModel.shareClipSeconds.collectAsState()
     val storageUsedFormatted by viewModel.storageUsedFormatted.collectAsState()
     val recentAuditLogs by viewModel.recentAuditLogs.collectAsState()
 
@@ -196,6 +197,32 @@ fun SettingsScreen(
                             label = { Text("Con audio") },
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                    if (shareMode == ShareMode.AUDIO) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Duración del clip",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            FilterChip(
+                                selected = shareClipSeconds == 15,
+                                onClick = { viewModel.setShareClipSeconds(15) },
+                                label = { Text("15 s") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = shareClipSeconds == 30,
+                                onClick = { viewModel.setShareClipSeconds(30) },
+                                label = { Text("30 s") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }

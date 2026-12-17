@@ -10,6 +10,13 @@ interface StreamRepository {
     suspend fun searchSongs(query: String): Resource<List<Song>>
     suspend fun searchMixed(query: String): Resource<SearchResults>
     suspend fun getStreamInfo(songId: String): Resource<String> // Returns audio URL
+
+    /**
+     * URL de una subida alternativa del mismo tema, para cuando la pista
+     * original está restringida por edad. `null` si no hay alternativa.
+     */
+    suspend fun getAlternativeStream(song: Song): String?
+
     suspend fun getRelatedSongs(songId: String): Resource<List<Song>>
     
     // Nueva función consolidada para el Home

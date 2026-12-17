@@ -207,6 +207,114 @@ class YouTubeMusicParserTest {
         assertThat(suggestions).isEmpty()
     }
 
+    @Test
+    fun `general search accepts official videos and user uploads as a last resort`() {
+        val response = json(
+            """
+            {
+              "contents": [
+                ${responsiveItem("atv-id", "La Maravilla", "Arcangel", "MUSIC_VIDEO_TYPE_ATV")},
+                ${responsiveItem("omv-id", "La Maravilla En Vivo", "Arcangel", "MUSIC_VIDEO_TYPE_OMV")},
+                ${responsiveItem("ugc-id", "Arcangel - La Maravilla (Cover)", "Canal Random", "MUSIC_VIDEO_TYPE_UGC")},
+                ${responsiveItem("podcast-id", "La Maravilla Podcast", "Podcast", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE")}
+              ]
+            }
+            """
+        )
+
+        val songs = parser.parseSearchSongs(response, allowUserUploads = true)
+
+        assertThat(songs.map { it.id }).containsExactly("atv-id", "omv-id", "ugc-id").inOrder()
+    }
+
+    @Test
+    fun `general search uses the uploader as artist instead of the video label`() {
+        val response = json(
+            """
+            {
+              "contents": [
+                {"musicResponsiveListItemRenderer": {
+                  "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                      {"text": "10.Arcangel Ft  Kastro - El León"}
+                    ]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                      {"text": "Vídeo"},
+                      {"text": " • "},
+                      {"text": "Musica de Álbum"},
+                      {"text": " • "},
+                      {"text": "5,5 K visualizaciones"}
+                    ]}}}
+                  ],
+                  "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
+                    "musicPlayButtonRenderer": {
+                      "playNavigationEndpoint": {"watchEndpoint": {
+                        "videoId": "ugc-id",
+                        "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {
+                          "musicVideoType": "MUSIC_VIDEO_TYPE_UGC"
+                        }}
+                      }},
+                      "accessibilityPlayData": {"accessibilityData": {
+                        "label": "Reproducir 10.Arcangel Ft  Kastro - El León - Musica de Álbum"
+                      }}
+                    }
+                  }}}
+                }}
+              ]
+            }
+            """
+        )
+
+        val songs = parser.parseSearchSongs(response, allowUserUploads = true)
+
+        assertThat(songs.single().artist).isEqualTo("Musica de Álbum")
+    }
+
+    @Test
+    fun `artist falls back to the play label when metadata has no artist`() {
+        val response = json(
+            """
+            {
+              "contents": [
+                {"musicResponsiveListItemRenderer": {
+                  "flexColumns": [
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                      {"text": "Chula"}
+                    ]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                      {"text": "Canción"},
+                      {"text": " • "},
+                      {"text": "3:35"}
+                    ]}}},
+                    {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                      {"text": "3,7 M reproducciones"}
+                    ]}}}
+                  ],
+                  "overlay": {"musicItemThumbnailOverlayRenderer": {"content": {
+                    "musicPlayButtonRenderer": {
+                      "playNavigationEndpoint": {"watchEndpoint": {
+                        "videoId": "atv-id",
+                        "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {
+                          "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                        }}
+                      }},
+                      "accessibilityPlayData": {"accessibilityData": {
+                        "label": "Reproducir Chula - Arcángel"
+                      }}
+                    }
+                  }}}
+                }}
+              ]
+            }
+            """
+        )
+
+        val songs = parser.parseSearchSongs(response)
+
+        assertThat(songs.single().artist).isEqualTo("Arcángel")
+        assertThat(songs.single().durationSeconds).isEqualTo(215L)
+    }
+
     private fun chartCard(title: String, browseId: String) = """
         {"musicTwoRowItemRenderer": {
             "title": {"runs": [{"text": "$title"}]},

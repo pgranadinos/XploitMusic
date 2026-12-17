@@ -8,6 +8,7 @@ import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.data.repository.QueueManagerImpl
 import com.xploitmusic.app.domain.model.Song
+import com.xploitmusic.app.domain.provider.ProviderError
 import com.xploitmusic.app.domain.repository.FavoritesRepository
 import com.xploitmusic.app.domain.repository.PlayerRepository
 import com.xploitmusic.app.domain.repository.StreamRepository
@@ -431,5 +432,50 @@ class BackgroundPlaybackNavigatorTest {
         coVerify(exactly = 1) { playerRepository.prepare("https://audio/D", songs[3]) }
         coVerify(atLeast = 1) { playerRepository.play() }
         coVerify(exactly = 1) { playerRepository.awaitPlaybackStarted("D") }
+    }
+
+    @Test
+    fun `restriccion de edad en segundo plano reproduce la version alternativa`() = runTest {
+        val first = song("1")
+        val second = song("2")
+        queueManager.setQueue(listOf(first, second), 0)
+        coEvery { getAudioStream("2") } returns
+            Resource.Error(ProviderError.AgeRestricted("LOCAL_YOUTUBE").message.orEmpty())
+        coEvery { streamRepository.getAlternativeStream(second) } returns "https://audio/alt"
+
+        navigator.navigateNext()
+
+        assertThat(queueManager.currentTrack.value).isEqualTo(second)
+        coVerify(exactly = 1) { streamRepository.getAlternativeStream(second) }
+        coVerify(exactly = 1) { playerRepository.prepare("https://audio/alt", second) }
+        coVerify(exactly = 0) { playerRepository.prepare("https://audio/2", second) }
+    }
+
+    @Test
+    fun `restriccion de edad sin alternativa no prepara la cancion original`() = runTest {
+        val first = song("1")
+        val second = song("2")
+        queueManager.setQueue(listOf(first, second), 0)
+        coEvery { getAudioStream("2") } returns
+            Resource.Error(ProviderError.AgeRestricted("LOCAL_YOUTUBE").message.orEmpty())
+        coEvery { streamRepository.getAlternativeStream(second) } returns null
+
+        navigator.navigateNext()
+
+        coVerify(exactly = 1) { streamRepository.getAlternativeStream(second) }
+        coVerify(exactly = 0) { playerRepository.prepare(any(), second) }
+    }
+
+    @Test
+    fun `error de red en segundo plano no busca version alternativa`() = runTest {
+        val first = song("1")
+        val second = song("2")
+        queueManager.setQueue(listOf(first, second), 0)
+        coEvery { getAudioStream("2") } returns Resource.Error("Sin conexión a internet")
+
+        navigator.navigateNext()
+
+        coVerify(exactly = 0) { streamRepository.getAlternativeStream(any()) }
+        coVerify(exactly = 0) { playerRepository.prepare(any(), second) }
     }
 }

@@ -85,7 +85,7 @@ class ProviderGatewayImplTest {
 
     @Test
     fun `search falls back after provider failure`() = runTest {
-        val expected = listOf(song("piped-result"))
+        val expected = listOf(song("piped-result", "Rock Anthem"))
         every { configManager.getFallbackOrder(OperationType.SEARCH) } returns
             listOf("XPLOIT_BFF", "PIPED", "INVIDIOUS")
         coEvery { bffProvider.search("rock") } returns
@@ -107,13 +107,65 @@ class ProviderGatewayImplTest {
         every { configManager.getFallbackOrder(OperationType.SEARCH) } returns
             listOf("PIPED", "PIPED", "XPLOIT_BFF")
         coEvery { pipedProvider.search("pop") } returns Result.failure(Exception("down"))
-        coEvery { bffProvider.search("pop") } returns Result.success(listOf(song("bff-result")))
+        coEvery { bffProvider.search("pop") } returns Result.success(listOf(song("bff-result", "Pop Star")))
 
         val result = gateway.search("pop")
 
         assertThat(result.isSuccess).isTrue()
         coVerify(exactly = 1) { pipedProvider.search("pop") }
         coVerify(exactly = 1) { bffProvider.search("pop") }
+    }
+
+    @Test
+    fun `search skips a provider whose results do not answer the query`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns
+            listOf("YOUTUBE_MUSIC", "LOCAL_YOUTUBE")
+        coEvery { youTubeMusicProvider.search("arcangel la maravilla") } returns
+            Result.success(listOf(song("angel", "Angel", "Romeo Santos")))
+        coEvery { localYouTubeProvider.search("arcangel la maravilla") } returns
+            Result.success(listOf(song("maravilla", "Arcangel - La Maravilla", "Arcangel")))
+
+        val result = gateway.search("arcangel la maravilla")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("maravilla")
+        coVerify(exactly = 1) { localYouTubeProvider.search("arcangel la maravilla") }
+        verify { metricsLogger.logError("YOUTUBE_MUSIC", "SEARCH", any<ProviderError.NotFound>()) }
+    }
+
+    @Test
+    fun `search does not stop at artist results when the requested song title is missing`() = runTest {
+        // Caso real: "Arcangel Kastro el leon" devolvía el disco de Arcángel y
+        // Kastro sin "El León", y la búsqueda terminaba ahí.
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns
+            listOf("YOUTUBE_MUSIC", "LOCAL_YOUTUBE")
+        coEvery { youTubeMusicProvider.search("arcangel kastro el leon") } returns
+            Result.success(
+                listOf(
+                    song("amenaza", "La Amenaza Lirical", "Arcángel, Kastro y Randy"),
+                    song("quien", "Quién Contra Mí", "Arcángel")
+                )
+            )
+        coEvery { localYouTubeProvider.search("arcangel kastro el leon") } returns
+            Result.success(
+                listOf(song("leon", "Arcangel Ft. Kastro - El León", "RGTN Archives"))
+            )
+
+        val result = gateway.search("arcangel kastro el leon")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("leon")
+        coVerify(exactly = 1) { localYouTubeProvider.search("arcangel kastro el leon") }
+    }
+
+    @Test
+    fun `search returns the best effort when no provider matches the query`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns
+            listOf("YOUTUBE_MUSIC")
+        coEvery { youTubeMusicProvider.search("arcangel") } returns
+            Result.success(listOf(song("angel", "Angel", "Romeo Santos")))
+
+        val result = gateway.search("arcangel")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("angel")
     }
 
     @Test
@@ -162,10 +214,24 @@ class ProviderGatewayImplTest {
         coVerify(exactly = 0) { pipedProvider.getStream(any()) }
     }
 
-    private fun song(id: String) = Song(
+    @Test
+    fun `age restricted stream stops the fallback chain immediately`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.GET_STREAM) } returns
+            listOf("LOCAL_YOUTUBE", "PIPED", "INVIDIOUS")
+        coEvery { localYouTubeProvider.getStream("track") } returns
+            Result.failure(ProviderError.AgeRestricted("LOCAL_YOUTUBE"))
+
+        val result = gateway.getStream("track")
+
+        assertThat(result.exceptionOrNull()).isInstanceOf(ProviderError.AgeRestricted::class.java)
+        coVerify(exactly = 0) { pipedProvider.getStream(any()) }
+        coVerify(exactly = 0) { invidiousProvider.getStream(any()) }
+    }
+
+    private fun song(id: String, title: String = "Song $id", artist: String = "Artist") = Song(
         id = id,
-        title = "Song $id",
-        artist = "Artist",
+        title = title,
+        artist = artist,
         thumbnailUrl = "",
         durationSeconds = 180L
     )
