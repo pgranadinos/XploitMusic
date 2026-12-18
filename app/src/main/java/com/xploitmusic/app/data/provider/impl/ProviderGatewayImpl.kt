@@ -141,7 +141,9 @@ class ProviderGatewayImpl @Inject constructor(
     /** C-A: de YouTube general solo entran canciones de 1 s a 10 min. */
     private fun filterGeneralYouTube(providerId: String, songs: List<Song>): List<Song> =
         if (providerId in GENERAL_YOUTUBE_PROVIDERS) {
-            songs.filter { it.durationSeconds in 1..MAX_SONG_DURATION_SECONDS }
+            songs.filter {
+                it.durationSeconds in MIN_GENERAL_SONG_DURATION_SECONDS..MAX_SONG_DURATION_SECONDS
+            }
         } else {
             songs
         }
@@ -167,6 +169,7 @@ class ProviderGatewayImpl @Inject constructor(
 
     private companion object {
         private val GENERAL_YOUTUBE_PROVIDERS = setOf("LOCAL_YOUTUBE", "PIPED", "INVIDIOUS")
+        private const val MIN_GENERAL_SONG_DURATION_SECONDS = 60L
         private const val MAX_SONG_DURATION_SECONDS = 600L
         private const val MAX_ORIGIN_ENTRIES = 500
     }

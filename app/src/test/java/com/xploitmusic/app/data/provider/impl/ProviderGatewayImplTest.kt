@@ -284,6 +284,50 @@ class ProviderGatewayImplTest {
     }
 
     @Test
+    fun `C-C1 descarta de YouTube general canciones de 45 s`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.search("leon") } returns
+            Result.success(listOf(song("short45", "Leon 45", duration = 45L)))
+
+        val result = gateway.search("leon")
+
+        assertThat(result.getOrNull()?.map { it.id }).doesNotContain("short45")
+    }
+
+    @Test
+    fun `C-C1 conserva de YouTube general canciones de 60 s`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.search("leon") } returns
+            Result.success(listOf(song("ok60", "Leon 60", duration = 60L)))
+
+        val result = gateway.search("leon")
+
+        assertThat(result.getOrNull()?.map { it.id }).contains("ok60")
+    }
+
+    @Test
+    fun `C-C1 descarta de YouTube general canciones de 59 s`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.search("leon") } returns
+            Result.success(listOf(song("short59", "Leon 59", duration = 59L)))
+
+        val result = gateway.search("leon")
+
+        assertThat(result.getOrNull()?.map { it.id }).doesNotContain("short59")
+    }
+
+    @Test
+    fun `C-C1 no filtra YouTube Music por duracion corta`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("YOUTUBE_MUSIC")
+        coEvery { youTubeMusicProvider.search("leon") } returns
+            Result.success(listOf(song("ytm45", "Leon YTM", duration = 45L)))
+
+        val result = gateway.search("leon")
+
+        assertThat(result.getOrNull()?.map { it.id }).contains("ytm45")
+    }
+
+    @Test
     fun `C-B el registro de origen se limita a 500 entradas`() = runTest {
         every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("PIPED")
         coEvery { pipedProvider.search("x") } returns
