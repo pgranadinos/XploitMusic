@@ -18,7 +18,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,6 +37,7 @@ fun AutoScalingText(
     fontWeight: FontWeight = FontWeight.Normal,
     color: Color = Color.Unspecified,
     textAlign: TextAlign = TextAlign.Center,
+    overflow: TextOverflow = TextOverflow.Clip,
     modifier: Modifier = Modifier
 ) {
     var fontSize by remember(text, initialFontSize) { mutableStateOf(initialFontSize) }
@@ -51,7 +51,7 @@ fun AutoScalingText(
         color = color,
         textAlign = textAlign,
         maxLines = maxLines,
-        overflow = TextOverflow.Clip,
+        overflow = overflow,
         onTextLayout = { textLayoutResult ->
             if (textLayoutResult.hasVisualOverflow && maxLines == 1) {
                 val nextSize = fontSize * 0.85f
@@ -85,9 +85,9 @@ fun ShareCard(
         Brush.linearGradient(listOf(NocheSurface, NochePrimary))
     }
 
-    val density = LocalDensity.current
-    val cardWidthDp = with(density) { 1080.toDp() }
-    val cardHeightDp = with(density) { 1920.toDp() }
+    // 1080 x 1920 px card rendered at the fixed density of 3.0.
+    val cardWidthDp = 360.dp
+    val cardHeightDp = 640.dp
 
     Box(
         modifier = modifier
@@ -142,7 +142,7 @@ fun ShareCard(
             val coverShape = RoundedCornerShape(24.dp)
             Box(
                 modifier = Modifier
-                    .size(260.dp)
+                    .size(200.dp)
                     .shadow(24.dp, coverShape)
                     .clip(coverShape)
                     .then(
@@ -173,13 +173,14 @@ fun ShareCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AutoScalingText(
+                Text(
                     text = song.title,
-                    initialFontSize = 24.sp,
-                    minScale = 0.40f,
-                    maxLinesIfFitsFails = 2,
+                    fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = textPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(6.dp))
@@ -201,7 +202,7 @@ fun ShareCard(
                         style = MaterialTheme.typography.bodyMedium,
                         fontStyle = FontStyle.Italic,
                         color = textSecondary.copy(alpha = 0.9f),
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 16.dp)

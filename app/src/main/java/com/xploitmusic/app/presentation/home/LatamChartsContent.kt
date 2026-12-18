@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.xploitmusic.app.core.theme.textAccent
 import com.xploitmusic.app.domain.model.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,7 +89,7 @@ internal fun LatamChartsContent(
                             text = if (country == null) "En ${entry.positions.size} ${if (entry.positions.size == 1) "país" else "países"}" else "#${entry.positions.single().rank} ${country.label}",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.textAccent,
                             modifier = Modifier.padding(start = 8.dp, bottom = 6.dp)
                         )
                         SongCard(entry.song, onClick = { onSongClick(entry.song, songs) })

@@ -20,6 +20,9 @@ enum class AppTheme {
 val ColorScheme.warning: Color
     get() = if (this.background == ArenaBackground) ArenaWarning else NocheWarning
 
+val ColorScheme.textAccent: Color
+    get() = if (this.background == ArenaBackground) this.primary else NochePrimaryLight
+
 val NocheColorScheme = darkColorScheme(
     primary = NochePrimary,
     onPrimary = NocheOnPrimary,
@@ -34,11 +37,16 @@ val NocheColorScheme = darkColorScheme(
     background = NocheBackground,
     surface = NocheSurface,
     surfaceVariant = NocheCard,
+    surfaceContainerLowest = NocheBackground,
+    surfaceContainerLow = NocheSurface,
+    surfaceContainer = NocheSurface,
+    surfaceContainerHigh = NocheCard,
+    surfaceContainerHighest = NocheBorder,
     onBackground = NocheTextPrimary,
     onSurface = NocheTextPrimary,
     onSurfaceVariant = NocheTextSecondary,
     error = AuraErrorTheme,
-    onError = NocheTextPrimary,
+    onError = NocheOnPrimary,
     outline = NocheBorder,
     outlineVariant = NocheBorder,
     surfaceTint = Color.Transparent
@@ -58,10 +66,15 @@ val ArenaColorScheme = lightColorScheme(
     background = ArenaBackground,
     surface = ArenaSurface,
     surfaceVariant = ArenaCard,
+    surfaceContainerLowest = ArenaBackground,
+    surfaceContainerLow = ArenaBackground,
+    surfaceContainer = ArenaCard,
+    surfaceContainerHigh = ArenaCard,
+    surfaceContainerHighest = ArenaBorder,
     onBackground = ArenaTextPrimary,
     onSurface = ArenaTextPrimary,
     onSurfaceVariant = ArenaTextSecondary,
-    error = AuraErrorTheme,
+    error = ArenaError,
     onError = ArenaOnPrimary,
     outline = ArenaBorder,
     outlineVariant = ArenaBorder,

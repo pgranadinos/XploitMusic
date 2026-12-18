@@ -30,6 +30,7 @@ val ArenaPrimary = Color(0xFF2F5F87)
 val ArenaPrimaryLight = Color(0xFF5B8FB9)
 val ArenaOnPrimary = Color(0xFFFFFFFF)
 val ArenaWarning = Color(0xFFA06A00)
+val ArenaError = Color(0xFFB3261E)
 
 // ── Legacy Compatibility Tokens ──
 val XploitSteelBlue = NochePrimary

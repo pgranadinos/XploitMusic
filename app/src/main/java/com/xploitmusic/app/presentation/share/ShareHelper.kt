@@ -12,9 +12,12 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.core.content.FileProvider
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -115,8 +118,10 @@ internal fun audioFailureFallback(shareMode: ShareMode): AudioFailureFallback =
 
 @Composable
 private fun ShareCardContent(song: Song, isArena: Boolean, coverBitmap: Bitmap?, lyricSnippet: String?) {
-    XploitMusicTheme(themeMode = if (isArena) AppTheme.ARENA else AppTheme.NOCHE) {
-        ShareCard(song = song, isArena = isArena, coverBitmap = coverBitmap, lyricSnippet = lyricSnippet)
+    CompositionLocalProvider(LocalDensity provides Density(3.0f)) {
+        XploitMusicTheme(themeMode = if (isArena) AppTheme.ARENA else AppTheme.NOCHE) {
+            ShareCard(song = song, isArena = isArena, coverBitmap = coverBitmap, lyricSnippet = lyricSnippet)
+        }
     }
 }
 

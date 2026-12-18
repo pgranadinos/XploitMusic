@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.xploitmusic.app.core.theme.textAccent
 import com.xploitmusic.app.presentation.home.SearchSuggestion
 
 @Composable
@@ -87,7 +88,7 @@ fun SearchDropdown(
                         )
                         IconButton(
                             onClick = { onDeleteRecent(recentQuery) },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -110,7 +111,7 @@ fun SearchDropdown(
                             Text(
                                 text = "Borrar todo",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.textAccent
                             )
                         }
                     }

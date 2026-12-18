@@ -16,21 +16,21 @@ val Typography = Typography(
     displayLarge = TextStyle(
         fontFamily = XploitFontFamily,
         fontWeight = FontWeight.ExtraBold,
-        fontSize = 32.sp, // Títulos de Playlist/Álbum
-        lineHeight = 40.sp,
+        fontSize = 45.sp, // Títulos de Playlist/Álbum
+        lineHeight = 52.sp,
         letterSpacing = (-0.25).sp
     ),
     displayMedium = TextStyle(
         fontFamily = XploitFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 45.sp,
-        lineHeight = 52.sp
+        fontSize = 36.sp,
+        lineHeight = 44.sp
     ),
     displaySmall = TextStyle(
         fontFamily = XploitFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 36.sp,
-        lineHeight = 44.sp
+        fontSize = 32.sp,
+        lineHeight = 40.sp
     ),
 
     // ── Headlines ──
@@ -117,7 +117,7 @@ val Typography = Typography(
     labelSmall = TextStyle(
         fontFamily = XploitFontFamily,
         fontWeight = FontWeight.Medium, // Tags, Duración
-        fontSize = 12.sp,
+        fontSize = 11.sp,
         lineHeight = 16.sp,
         letterSpacing = 0.5.sp
     )

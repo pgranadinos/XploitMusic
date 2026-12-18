@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import com.xploitmusic.app.core.theme.AppTheme
+import com.xploitmusic.app.core.theme.textAccent
 import com.xploitmusic.app.domain.model.DownloadNetworkPreference
 import com.xploitmusic.app.domain.repository.ShareMode
 import androidx.compose.material3.*
@@ -95,7 +96,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Autoplay",
+                            text = "Reproducción automática",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -253,7 +254,7 @@ fun SettingsScreen(
                         Text(
                             text = storageUsedFormatted,
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.textAccent,
                             fontWeight = FontWeight.Bold
                         )
                     }

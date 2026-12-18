@@ -867,7 +867,7 @@ private fun AnimatedFavoriteButton(
     ) {
         Icon(
             imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-            contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+            contentDescription = if (isFavorite) "Quitar de favoritos" else "Añadir a favoritos",
             tint = tint,
             modifier = Modifier.size(28.dp).scale(scale)
         )

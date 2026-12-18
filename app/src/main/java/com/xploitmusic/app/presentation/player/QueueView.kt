@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragHandle
@@ -75,7 +74,7 @@ fun QueueView(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(vertical = 4.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(MaterialTheme.shapes.extraSmall)
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)),
                             contentAlignment = Alignment.CenterEnd
                         ) {
@@ -95,12 +94,12 @@ fun QueueView(
                                 .padding(vertical = 4.dp)
                                 .clickable { onItemClick(index) }
                                 .detectReorderAfterLongPress(state)
-                                .shadow(elevation, RoundedCornerShape(8.dp))
+                                .shadow(elevation, MaterialTheme.shapes.extraSmall)
                                 .background(
                                     MaterialTheme.colorScheme.surfaceVariant,
-                                    RoundedCornerShape(8.dp)
+                                    MaterialTheme.shapes.extraSmall
                                 )
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(MaterialTheme.shapes.extraSmall)
                                 .padding(8.dp)
                         ) {
                             AsyncImage(
@@ -109,7 +108,7 @@ fun QueueView(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(MaterialTheme.shapes.extraSmall)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {

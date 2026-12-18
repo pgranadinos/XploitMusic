@@ -65,7 +65,7 @@ fun XploitPlayButton(
     ) {
         Icon(
             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-            contentDescription = if (isPlaying) "Pause" else "Play",
+            contentDescription = if (isPlaying) "Pausar" else "Reproducir",
             tint = iconColor,
             modifier = Modifier.size(size * 0.5f)
         )

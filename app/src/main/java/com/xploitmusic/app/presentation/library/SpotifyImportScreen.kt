@@ -268,7 +268,7 @@ private fun PlaylistPickerView(
                     contentDescription = null,
                     modifier = Modifier
                         .size(56.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(MaterialTheme.shapes.extraSmall)
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
                 Spacer(modifier = Modifier.width(16.dp))
@@ -394,7 +394,7 @@ private fun ImportProgressView(
                 onClick = onDone,
                 modifier = Modifier.fillMaxWidth().height(56.dp)
             ) {
-                Text("Ir a Librería")
+                Text("Ir a Biblioteca")
             }
         } else {
             TextButton(onClick = onCancel) {
