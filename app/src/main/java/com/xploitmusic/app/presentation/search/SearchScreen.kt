@@ -11,9 +11,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.WarningAmber
@@ -33,12 +39,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.xploitmusic.app.core.theme.warning
 import com.xploitmusic.app.presentation.components.ScreenHeader
+import com.xploitmusic.app.presentation.components.SectionHeader
 import coil.compose.AsyncImage
 import com.xploitmusic.app.domain.model.SearchResultItem
 import com.xploitmusic.app.domain.model.Song
@@ -58,8 +67,15 @@ fun SearchScreen(
     val suggestions by viewModel.suggestions.collectAsState()
     val recentStrings by viewModel.recentSearchStrings.collectAsState()
     val keyboardController = LocalSoftwareKeyboardController.current
+    val uriHandler = LocalUriHandler.current
 
     var dropdownVisible by remember { mutableStateOf(false) }
+
+    val onArtistClick: (String) -> Unit = { artistName ->
+        viewModel.onSuggestionSelected(artistName)
+        keyboardController?.hide()
+        dropdownVisible = false
+    }
 
     val recentQueries = recentStrings
         .distinctBy { it.trim().lowercase() }
@@ -159,13 +175,14 @@ fun SearchScreen(
         }
 
         // Body: results / explore (chips removed per P3)
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 24.dp)
-        ) {
+        Box(modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
             if (searchQuery.isEmpty()) {
                 item {
-                    SearchSectionHeader(
+                    SectionHeader(
                         title = "Explorar",
                         subtitle = "Empieza por un género"
                     )
@@ -191,7 +208,14 @@ fun SearchScreen(
                         }
                     }
                     is SearchState.Success -> {
-                        renderSearchResults(state.songs, state.channels, state.playlists, playingSongId) { song ->
+                        renderSearchResults(
+                            songs = state.songs,
+                            channels = state.channels,
+                            playlists = state.playlists,
+                            playingSongId = playingSongId,
+                            onArtistClick = onArtistClick,
+                            onPlaylistClick = { playlist -> uriHandler.openUri(playlist.url) }
+                        ) { song ->
                             viewModel.recordSearchClick(song)
                             onSongClick(song)
                         }
@@ -203,7 +227,14 @@ fun SearchScreen(
                                 icon = Icons.Default.WarningAmber
                             )
                         }
-                        renderSearchResults(state.songs, state.channels, state.playlists, playingSongId) { song ->
+                        renderSearchResults(
+                            songs = state.songs,
+                            channels = state.channels,
+                            playlists = state.playlists,
+                            playingSongId = playingSongId,
+                            onArtistClick = onArtistClick,
+                            onPlaylistClick = { playlist -> uriHandler.openUri(playlist.url) }
+                        ) { song ->
                             viewModel.recordSearchClick(song)
                             onSongClick(song)
                         }
@@ -231,7 +262,15 @@ fun SearchScreen(
                 }
             }
         }
+        if (dropdownVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { dropdownVisible = false }
+            )
+        }
     }
+}
 }
 
 private fun LazyListScope.renderSearchResults(
@@ -239,16 +278,18 @@ private fun LazyListScope.renderSearchResults(
     channels: List<SearchResultItem.ChannelResult>,
     playlists: List<SearchResultItem.PlaylistResult>,
     playingSongId: String?,
+    onArtistClick: (String) -> Unit,
+    onPlaylistClick: (SearchResultItem.PlaylistResult) -> Unit,
     onSongClick: (Song) -> Unit
 ) {
     if (songs.isNotEmpty()) {
         item {
-            SearchSectionHeader(
+            SectionHeader(
                 title = "Canciones",
                 subtitle = "${songs.size} resultados"
             )
         }
-        items(songs) { song ->
+        items(songs, key = { it.id }) { song ->
             SongListItem(
                 song = song,
                 onClick = { onSongClick(song) },
@@ -260,35 +301,45 @@ private fun LazyListScope.renderSearchResults(
 
     if (channels.isNotEmpty()) {
         item {
-            SearchSectionHeader(
+            SectionHeader(
                 title = "Artistas",
                 subtitle = "Perfiles relacionados"
             )
         }
-        items(channels) { channel ->
-            ChannelResultItem(channel)
+        items(channels, key = { it.url }) { channel ->
+            ChannelResultItem(
+                channel = channel,
+                onClick = { onArtistClick(channel.name) }
+            )
         }
     }
 
     if (playlists.isNotEmpty()) {
         item {
-            SearchSectionHeader(
+            SectionHeader(
                 title = "Playlists",
                 subtitle = "Colecciones relacionadas"
             )
         }
-        items(playlists) { playlist ->
-            PlaylistResultItem(playlist)
+        items(playlists, key = { it.url }) { playlist ->
+            PlaylistResultItem(
+                playlist = playlist,
+                onClick = { onPlaylistClick(playlist) }
+            )
         }
     }
 }
 
 @Composable
-private fun ChannelResultItem(channel: SearchResultItem.ChannelResult) {
+private fun ChannelResultItem(
+    channel: SearchResultItem.ChannelResult,
+    onClick: () -> Unit
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.68f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
@@ -314,11 +365,15 @@ private fun ChannelResultItem(channel: SearchResultItem.ChannelResult) {
 }
 
 @Composable
-private fun PlaylistResultItem(playlist: SearchResultItem.PlaylistResult) {
+private fun PlaylistResultItem(
+    playlist: SearchResultItem.PlaylistResult,
+    onClick: () -> Unit
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clickable(onClick = onClick),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.68f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
@@ -352,75 +407,67 @@ private fun PlaylistResultItem(playlist: SearchResultItem.PlaylistResult) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Text(
+                text = "Abrir playlist",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 8.dp)
+            )
         }
     }
 }
 
-@Composable
-private fun SearchSectionHeader(
-    title: String,
-    subtitle: String,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null
-) {
-    Row(
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 10.dp)
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) {
-                Text(actionLabel)
-            }
-        }
-    }
-}
+private data class GenreStyle(
+    val label: String,
+    val icon: ImageVector,
+    val accent: Color
+)
 
 @Composable
 private fun ExploreGenres(onGenreClick: (String) -> Unit) {
-    val genres = listOf("Pop latino", "Rock", "Reggaetón", "Salsa", "Indie", "Electrónica")
+    val styles = listOf(
+        GenreStyle("Pop latino", Icons.Default.Favorite, MaterialTheme.colorScheme.primary),
+        GenreStyle("Rock", Icons.Default.MusicNote, MaterialTheme.colorScheme.tertiary),
+        GenreStyle("Reggaetón", Icons.Default.LocalFireDepartment, MaterialTheme.colorScheme.error),
+        GenreStyle("Salsa", Icons.Default.Audiotrack, MaterialTheme.colorScheme.warning),
+        GenreStyle("Indie", Icons.Default.AutoAwesome, MaterialTheme.colorScheme.secondary),
+        GenreStyle("Electrónica", Icons.Default.Bolt, MaterialTheme.colorScheme.primaryContainer)
+    )
     Column(
         modifier = Modifier.padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        genres.chunked(2).forEachIndexed { rowIndex, rowGenres ->
+        styles.chunked(2).forEach { rowGenres ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                rowGenres.forEachIndexed { columnIndex, genre ->
-                    val accentAlpha = 0.16f + ((rowIndex + columnIndex) % 3) * 0.05f
+                rowGenres.forEach { genre ->
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .height(72.dp)
+                            .height(84.dp)
                             .clip(MaterialTheme.shapes.medium)
-                            .clickable { onGenreClick(genre) },
+                            .clickable { onGenreClick(genre.label) },
                         shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = accentAlpha),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                        )
+                        color = genre.accent.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, genre.accent.copy(alpha = 0.4f))
                     ) {
-                        Box(
-                            modifier = Modifier.padding(14.dp),
-                            contentAlignment = Alignment.BottomStart
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Icon(
+                                imageVector = genre.icon,
+                                contentDescription = null,
+                                tint = genre.accent,
+                                modifier = Modifier.size(22.dp)
+                            )
                             Text(
-                                text = genre,
+                                text = genre.label,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface

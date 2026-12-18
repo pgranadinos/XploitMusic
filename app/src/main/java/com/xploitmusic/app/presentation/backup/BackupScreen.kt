@@ -44,16 +44,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.xploitmusic.app.presentation.components.ScreenHeader
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackupScreen(
     onNavigateBack: () -> Unit,
-    viewModel: BackupViewModel = hiltViewModel()
+    viewModel: BackupViewModel = hiltViewModel(),
+    metaViewModel: BackupMetaViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    val lastExportAt by metaViewModel.lastExportAt.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val isWorking = state is BackupUiState.Working
+    val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -70,6 +76,7 @@ fun BackupScreen(
     LaunchedEffect(state) {
         when (state) {
             is BackupUiState.Exported -> {
+                metaViewModel.recordExport()
                 snackbarHostState.showSnackbar("Copia exportada")
                 viewModel.dismissMessage()
             }
@@ -118,14 +125,32 @@ fun BackupScreen(
             )
 
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Upload,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Exportar",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        "Guarda favoritos, playlists, historial y ajustes en un archivo JSON.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Button(
                         onClick = { exportLauncher.launch("xploitmusic-copia.json") },
                         enabled = !isWorking,
@@ -133,13 +158,45 @@ fun BackupScreen(
                             .fillMaxWidth()
                             .height(56.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Upload, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Exportar copia", fontWeight = FontWeight.Bold)
-                        }
+                        Text("Exportar copia", fontWeight = FontWeight.Bold)
                     }
+                    Text(
+                        text = lastExportAt?.let {
+                            "Última exportación: ${dateFormat.format(Date(it))}"
+                        } ?: "Aún no has exportado una copia",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
 
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Download,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Importar",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        "Fusiona una copia existente con tu biblioteca actual.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedButton(
                         onClick = {
                             importLauncher.launch(
@@ -155,11 +212,7 @@ fun BackupScreen(
                             .fillMaxWidth()
                             .height(56.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Download, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Importar copia", fontWeight = FontWeight.Bold)
-                        }
+                        Text("Importar copia", fontWeight = FontWeight.Bold)
                     }
                 }
             }

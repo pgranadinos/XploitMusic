@@ -288,6 +288,9 @@ class PlayerViewModel @Inject constructor(
     // All playlists for "Add to Playlist" sheet
     val playlists: StateFlow<List<PlaylistEntity>> = playlistRepository.getAllPlaylists()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+    val playlistsWithSongs: StateFlow<List<com.xploitmusic.app.data.local.entity.PlaylistWithSongs>> =
+        playlistRepository.getAllPlaylistsWithSongs()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
         skipHandler.attach(this)

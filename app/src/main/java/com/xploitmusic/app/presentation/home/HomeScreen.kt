@@ -16,16 +16,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,9 +39,11 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.xploitmusic.app.R
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.presentation.components.ScreenHeader
+import com.xploitmusic.app.presentation.components.SectionHeader
 import com.xploitmusic.app.presentation.components.XploitAlbumCard
 import com.xploitmusic.app.presentation.components.XploitQuickPickCard
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onSongClick: (Song, List<Song>) -> Unit,
@@ -43,6 +51,8 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val homeUiState by viewModel.homeUiState.collectAsState()
+    val density = LocalDensity.current
+    val gradientEndY = remember(density) { with(density) { 900.dp.toPx() } }
     val gradientBrush = Brush.verticalGradient(
         colors = listOf(
             MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
@@ -50,8 +60,27 @@ fun HomeScreen(
             MaterialTheme.colorScheme.background
         ),
         startY = 0f,
-        endY = 900f
+        endY = gradientEndY
     )
+
+    val pullState = rememberPullToRefreshState()
+    var refreshRequested by remember { mutableStateOf(false) }
+    val anySectionLoading = homeUiState.quickPicks is SectionState.Loading ||
+        homeUiState.recommendations is SectionState.Loading ||
+        homeUiState.latamCharts is SectionState.Loading
+
+    LaunchedEffect(pullState.isRefreshing) {
+        if (pullState.isRefreshing) {
+            refreshRequested = true
+            viewModel.processHomeAction(HomeAction.RefreshAll)
+        }
+    }
+    LaunchedEffect(anySectionLoading, refreshRequested) {
+        if (refreshRequested && !anySectionLoading) {
+            refreshRequested = false
+            pullState.endRefresh()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -89,13 +118,18 @@ fun HomeScreen(
             }
         )
 
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(gradientBrush),
-            contentPadding = PaddingValues(bottom = 24.dp)
+                .nestedScroll(pullState.nestedScrollConnection)
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(gradientBrush),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
             // 0. Greeting
             item {
                 val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
@@ -266,27 +300,12 @@ fun HomeScreen(
                     }
                 }
             }
+            }
+            PullToRefreshContainer(
+                state = pullState,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
-    }
-}
-
-@Composable
-private fun SectionHeader(title: String, subtitle: String) {
-    Column(
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 12.dp)
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 

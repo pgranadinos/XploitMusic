@@ -6,10 +6,12 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -39,6 +41,7 @@ class SpotifyWebLoginActivity : Activity() {
 
     private lateinit var webView: WebView
     private lateinit var loadingIndicator: ProgressBar
+    private lateinit var errorView: TextView
     private val tokenClient by lazy { SpotifyWebTokenClient(OkHttpClient()) }
     private var delivered = false
     private var wentToPlayer = false
@@ -51,6 +54,33 @@ class SpotifyWebLoginActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#121212"))
         }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(32, 24, 16, 8)
+            setBackgroundColor(Color.parseColor("#121212"))
+        }
+        val headerTitle = TextView(this).apply {
+            text = "Iniciar sesión en Spotify"
+            setTextColor(Color.parseColor("#F4F7FA"))
+            textSize = 18f
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+        }
+        val closeButton = TextView(this).apply {
+            text = "Cerrar"
+            setTextColor(Color.parseColor("#6FA8D3"))
+            textSize = 14f
+            setPadding(16, 12, 16, 12)
+            setOnClickListener { onBackPressed() }
+        }
+        header.addView(headerTitle)
+        header.addView(closeButton)
+        root.addView(header)
 
         // Aviso: Google bloquea su login dentro de un WebView, así que hay que entrar con correo.
         val hint = TextView(this).apply {
@@ -104,8 +134,22 @@ class SpotifyWebLoginActivity : Activity() {
                 }
 
                 override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    loadingIndicator.visibility = View.VISIBLE
+                    errorView.visibility = View.GONE
                     if (url != null && url.startsWith(OPEN_SPOTIFY)) {
                         view.evaluateJavascript(TOKEN_HOOK_JS, null)
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError
+                ) {
+                    if (request.isForMainFrame) {
+                        Log.d(TAG, "network error ${error.description}")
+                        loadingIndicator.visibility = View.GONE
+                        errorView.visibility = View.VISIBLE
                     }
                 }
 
@@ -133,8 +177,29 @@ class SpotifyWebLoginActivity : Activity() {
             ).apply { gravity = android.view.Gravity.CENTER }
         }
 
+        errorView = TextView(this).apply {
+            text = "No se pudo cargar Spotify. Revisa tu conexión y toca aquí para reintentar."
+            setTextColor(Color.parseColor("#FF6B6B"))
+            textSize = 14f
+            setPadding(32, 32, 32, 32)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setOnClickListener {
+                errorView.visibility = View.GONE
+                loadingIndicator.visibility = View.VISIBLE
+                webView.loadUrl(LOGIN_URL)
+            }
+        }
+
         container.addView(webView)
         container.addView(loadingIndicator)
+        container.addView(
+            errorView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { gravity = Gravity.TOP }
+        )
         root.addView(container)
         setContentView(root)
     }

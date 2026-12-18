@@ -25,6 +25,9 @@ internal fun LatamChartsContent(
 ) {
     var selectedCode by rememberSaveable { mutableStateOf("LATAM") }
     var showSources by remember { mutableStateOf(false) }
+    val sourceDateFormat = remember {
+        SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "PE"))
+    }
     val country = LatamCountry.values().firstOrNull { it.name == selectedCode }
     val chart = selection.charts.firstOrNull { it.country == country }
     val entries = remember(selection, country) {
@@ -121,7 +124,7 @@ internal fun LatamChartsContent(
                             Text(source.country.label, fontWeight = FontWeight.Bold)
                             Text(source.sourceTitle, style = MaterialTheme.typography.bodySmall)
                             Text(
-                                "Consultado: ${SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("es", "PE")).format(Date(source.fetchedAtMs))}",
+                                "Consultado: ${sourceDateFormat.format(Date(source.fetchedAtMs))}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             TextButton(onClick = {

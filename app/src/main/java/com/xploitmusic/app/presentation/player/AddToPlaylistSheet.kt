@@ -1,20 +1,30 @@
 package com.xploitmusic.app.presentation.player
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import com.xploitmusic.app.data.local.entity.PlaylistEntity
+import coil.compose.AsyncImage
+import com.xploitmusic.app.data.local.entity.PlaylistWithSongs
 
 /**
  * ModalBottomSheet displayed from the PlayerScreen,
@@ -24,7 +34,7 @@ import com.xploitmusic.app.data.local.entity.PlaylistEntity
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddToPlaylistSheet(
-    playlists: List<PlaylistEntity>,
+    playlists: List<PlaylistWithSongs>,
     onAddToPlaylist: (playlistId: Long, playlistName: String) -> Unit,
     onCreateAndAdd: (name: String) -> Unit,
     onDismiss: () -> Unit
@@ -32,6 +42,12 @@ fun AddToPlaylistSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showNewPlaylistField by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    val newPlaylistFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(showNewPlaylistField) {
+        if (showNewPlaylistField) newPlaylistFocusRequester.requestFocus()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -66,7 +82,18 @@ fun AddToPlaylistSheet(
                         label = { Text("Nombre") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (newPlaylistName.isNotBlank()) {
+                                    onCreateAndAdd(newPlaylistName)
+                                    keyboardController?.hide()
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(newPlaylistFocusRequester)
                     )
                     FilledTonalButton(
                         onClick = {
@@ -103,7 +130,8 @@ fun AddToPlaylistSheet(
             LazyColumn(
                 modifier = Modifier.heightIn(max = 300.dp)
             ) {
-                items(playlists) { playlist ->
+                items(playlists, key = { it.playlist.playlistId }) { playlistWithSongs ->
+                    val playlist = playlistWithSongs.playlist
                     ListItem(
                         headlineContent = {
                             Text(
@@ -111,12 +139,34 @@ fun AddToPlaylistSheet(
                                 fontWeight = FontWeight.Medium
                             )
                         },
+                        supportingContent = {
+                            Text("${playlistWithSongs.songs.size} canciones")
+                        },
                         leadingContent = {
-                            Icon(
-                                Icons.Default.PlaylistAdd,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            if (!playlist.coverUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = playlist.coverUrl,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(MaterialTheme.shapes.extraSmall),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(MaterialTheme.shapes.extraSmall)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.PlaylistAdd,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         },
                         modifier = Modifier
                             .clickable { onAddToPlaylist(playlist.playlistId, playlist.name) }

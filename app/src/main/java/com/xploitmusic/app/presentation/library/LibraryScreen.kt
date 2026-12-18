@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,9 +74,10 @@ fun LibraryScreen(
     val favReorderState = rememberReorderableLazyListState(onMove = { from, to ->
         viewModel.reorderFavorites(from.index, to.index)
     })
-    val plainListState = rememberLazyListState()
+    val recentsListState = rememberLazyListState()
+    val mostPlayedListState = rememberLazyListState()
 
-    var selectedTab by remember { mutableStateOf(LibraryTab.PLAYLISTS) }
+    var selectedTab by rememberSaveable { mutableStateOf(LibraryTab.PLAYLISTS) }
     var playlistPendingDeletion by remember { mutableStateOf<PlaylistWithSongs?>(null) }
     var playlistPendingRename by remember { mutableStateOf<PlaylistWithSongs?>(null) }
     var songPendingAdd by remember { mutableStateOf<Song?>(null) }
@@ -179,6 +181,14 @@ fun LibraryScreen(
                     onSongClick = { song, list -> onSongClick(song, list) },
                     onReorder = { from, to -> viewModel.reorderPlaylist(selectedPlaylist!!.playlist.playlistId, from, to) },
                     onShare = onShare,
+                    onRename = { playlistPendingRename = selectedPlaylist },
+                    onDelete = { playlistPendingDeletion = selectedPlaylist },
+                    onRemoveSong = { song ->
+                        viewModel.removeSongFromPlaylist(
+                            selectedPlaylist!!.playlist.playlistId,
+                            song.id
+                        )
+                    },
                     playingSongId = playingSongId,
                     favoriteIds = favorites.mapTo(mutableSetOf()) { it.id },
                     onToggleFavorite = { song -> viewModel.toggleFavorite(song) },
@@ -194,7 +204,7 @@ fun LibraryScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(LibraryTab.entries.toTypedArray()) { tab ->
+                        items(LibraryTab.entries.toTypedArray(), key = { it.name }) { tab ->
                             val label = when (tab) {
                                 LibraryTab.PLAYLISTS -> "Playlists · ${allPlaylistsWithSongs.size}"
                                 LibraryTab.FAVORITES -> "Favoritos · ${favorites.size}"
@@ -317,11 +327,11 @@ fun LibraryScreen(
                                 Column(modifier = Modifier.fillMaxSize()) {
                                     PlayShuffleActionBar(songs = recents, onSongClick = onSongClick)
                                     LazyColumn(
-                                        state = plainListState,
+                                        state = recentsListState,
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = PaddingValues(bottom = 24.dp)
                                     ) {
-                                        items(recents) { song ->
+                                        items(recents, key = { it.id }) { song ->
                                             SongListItem(
                                                 song = song,
                                                 onClick = { onSongClick(song, recents) },
@@ -346,12 +356,21 @@ fun LibraryScreen(
                                 )
                             } else {
                                 LazyColumn(
-                                    state = plainListState,
+                                    state = mostPlayedListState,
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(bottom = 24.dp)
                                 ) {
-                                    itemsIndexed(mostPlayed) { index, song ->
-                                        TopSongItem(index + 1, song, { onSongClick(song, mostPlayed) })
+                                    itemsIndexed(mostPlayed, key = { _, song -> song.id }) { index, song ->
+                                        SongListItem(
+                                            song = song,
+                                            onClick = { onSongClick(song, mostPlayed) },
+                                            isPlaying = song.id == playingSongId,
+                                            isFavorite = favorites.any { it.id == song.id },
+                                            rank = index + 1,
+                                            onAddToPlaylist = { songPendingAdd = song },
+                                            onToggleFavorite = { viewModel.toggleFavorite(song) },
+                                            onShareClick = { onShare(song) }
+                                        )
                                     }
                                 }
                             }
@@ -409,6 +428,9 @@ private fun PlaylistDetailView(
     onSongClick: (Song, List<Song>) -> Unit,
     onReorder: (Int, Int) -> Unit,
     onShare: (Song) -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onRemoveSong: (Song) -> Unit,
     playingSongId: String?,
     favoriteIds: Set<String>,
     onToggleFavorite: (Song) -> Unit,
@@ -429,7 +451,15 @@ private fun PlaylistDetailView(
         ScreenHeader(
             title = pws.playlist.name,
             subtitle = "${songs.size} ${if (songs.size == 1) "canción" else "canciones"}",
-            onBackClick = onBack
+            onBackClick = onBack,
+            actions = {
+                IconButton(onClick = onRename) {
+                    Icon(Icons.Default.Edit, contentDescription = "Cambiar nombre")
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar playlist")
+                }
+            }
         )
         if (songs.isNotEmpty()) {
             PlayShuffleActionBar(songs = songs, onSongClick = onSongClick)
@@ -478,6 +508,7 @@ private fun PlaylistDetailView(
                                 isFavorite = song.id in favoriteIds,
                                 onAddToPlaylist = { onAddToPlaylist(song) },
                                 onToggleFavorite = { onToggleFavorite(song) },
+                                onRemoveFromPlaylist = { onRemoveSong(song) },
                                 onShareClick = { onShare(song) }
                             )
                         }
@@ -627,52 +658,4 @@ private fun DeletePlaylistDialog(
             }
         }
     )
-}
-
-@Composable
-private fun TopSongItem(rank: Int, song: Song, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .clip(MaterialTheme.shapes.medium)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.46f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(54.dp)
-                .clip(MaterialTheme.shapes.small),
-            contentAlignment = Alignment.TopStart
-        ) {
-            AsyncImage(
-                model = song.thumbnailUrl,
-                contentDescription = "Carátula de ${song.title}",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .padding(4.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "$rank",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimary
-                )
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(song.title, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
-            Text(song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
 }

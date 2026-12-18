@@ -62,7 +62,7 @@ fun SearchDropdown(
                     )
                 }
 
-                items(recents) { recentQuery ->
+                items(recents, key = { it }) { recentQuery ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -117,7 +117,15 @@ fun SearchDropdown(
                     }
                 }
             } else if (isSearching) {
-                items(suggestions) { suggestion ->
+                items(
+                    suggestions,
+                    key = { suggestion ->
+                        when (suggestion) {
+                            is SearchSuggestion.AutocompleteItem -> "auto:${suggestion.text}"
+                            is SearchSuggestion.HistoryItem -> "history:${suggestion.entry.query}"
+                        }
+                    }
+                ) { suggestion ->
                     val text = when (suggestion) {
                         is SearchSuggestion.AutocompleteItem -> suggestion.text
                         is SearchSuggestion.HistoryItem -> suggestion.entry.displayQuery

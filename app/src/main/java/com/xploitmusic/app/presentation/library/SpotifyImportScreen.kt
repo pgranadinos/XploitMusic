@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import com.xploitmusic.app.core.theme.warning
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -160,6 +162,7 @@ private fun UnauthenticatedView(
     onImportLink: (String) -> Unit
 ) {
     var link by rememberSaveable { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
 
     Column(
         modifier = Modifier
@@ -200,15 +203,27 @@ private fun UnauthenticatedView(
         Spacer(modifier = Modifier.height(24.dp))
         OutlinedTextField(
             value = link,
-            onValueChange = { link = it.trim() },
+            onValueChange = { link = it },
             label = { Text("Enlace de la playlist") },
             placeholder = { Text("https://open.spotify.com/playlist/...") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(
+                onClick = {
+                    clipboard.getText()?.text?.let { pasted -> link = pasted }
+                }
+            ) {
+                Text("Pegar enlace")
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
         Button(
-            onClick = { onImportLink(link) },
+            onClick = { onImportLink(link.trim()) },
             enabled = link.isNotBlank(),
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
             shape = RoundedCornerShape(24.dp),
@@ -310,7 +325,7 @@ private fun ImportProgressView(
             "Importando '${progress.playlist.name}'",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(modifier = Modifier.height(24.dp))
@@ -376,12 +391,47 @@ private fun ImportProgressView(
         Spacer(modifier = Modifier.weight(1f))
 
         if (progress.isComplete) {
-            Text(
-                "${progress.matchedTracks} importadas · ${progress.skippedTracks} omitidas · ${progress.failedTracks} con error",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Resumen de la importación",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    ImportSummaryRow(
+                        icon = Icons.Default.CheckCircle,
+                        tint = MaterialTheme.colorScheme.primary,
+                        label = "Importadas",
+                        count = progress.matchedTracks
+                    )
+                    ImportSummaryRow(
+                        icon = Icons.Default.Warning,
+                        tint = MaterialTheme.colorScheme.warning,
+                        label = "Omitidas",
+                        count = progress.skippedTracks
+                    )
+                    ImportSummaryRow(
+                        icon = Icons.Default.Error,
+                        tint = MaterialTheme.colorScheme.error,
+                        label = "Con error",
+                        count = progress.failedTracks
+                    )
+                    progress.errorMessage?.let { message ->
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = onDone,
@@ -394,5 +444,37 @@ private fun ImportProgressView(
                 Text("Cancelar importación")
             }
         }
+    }
+}
+
+@Composable
+private fun ImportSummaryRow(
+    icon: ImageVector,
+    tint: Color,
+    label: String,
+    count: Int
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = tint
+        )
     }
 }

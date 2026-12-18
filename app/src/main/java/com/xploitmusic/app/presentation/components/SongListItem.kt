@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
@@ -32,8 +33,10 @@ fun SongListItem(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = false,
     isFavorite: Boolean = false,
+    rank: Int? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onToggleFavorite: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
     onShareClick: (() -> Unit)? = null
 ) {
     Row(
@@ -57,6 +60,24 @@ fun SongListItem(
                     .clip(MaterialTheme.shapes.small),
                 contentScale = ContentScale.Crop
             )
+            if (rank != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "$rank",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            }
             if (isPlaying) {
                 Box(
                     modifier = Modifier
@@ -111,7 +132,8 @@ fun SongListItem(
             )
         }
 
-        val hasMenu = onAddToPlaylist != null || onToggleFavorite != null || onShareClick != null
+        val hasMenu = onAddToPlaylist != null || onToggleFavorite != null ||
+            onRemoveFromPlaylist != null || onShareClick != null
         if (hasMenu) {
             Spacer(modifier = Modifier.width(4.dp))
             var showMenu by remember { mutableStateOf(false) }
@@ -151,6 +173,16 @@ fun SongListItem(
                                     contentDescription = null
                                 )
                             },
+                            onClick = {
+                                showMenu = false
+                                action()
+                            }
+                        )
+                    }
+                    onRemoveFromPlaylist?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("Quitar de la playlist") },
+                            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
                             onClick = {
                                 showMenu = false
                                 action()

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,6 +38,7 @@ import androidx.core.content.ContextCompat
 import com.xploitmusic.app.domain.model.LocalAudioFolder
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.presentation.components.SongListItem
+import kotlinx.coroutines.launch
 
 @Composable
 fun LocalMusicScreen(
@@ -80,7 +82,8 @@ fun LocalMusicScreen(
     LaunchedEffect(Unit) {
         if (ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED) {
             viewModel.onPermissionResult(true)
-        } else {
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            // From Android 13 on, explain first and wait for the user's button.
             permissionLauncher.launch(permission)
         }
     }
@@ -92,11 +95,15 @@ fun LocalMusicScreen(
         )
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(gradientBrush)
-    ) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(gradientBrush)
+        ) {
         if (permissionGranted) {
             Row(
                 modifier = Modifier
@@ -159,7 +166,20 @@ fun LocalMusicScreen(
                 items(selectedFolders, key = { "folder_${it.uri}" }) { folder ->
                     SelectedFolderRow(
                         folder = folder,
-                        onRemove = { viewModel.removeSelectedFolder(folder.uri) }
+                        onRemove = {
+                            viewModel.removeSelectedFolder(folder.uri)
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                val result = snackbarHostState.showSnackbar(
+                                    message = "Carpeta quitada: ${folder.name}",
+                                    actionLabel = "Deshacer",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    viewModel.addSelectedFolder(folder.uri)
+                                }
+                            }
+                        }
                     )
                 }
 
@@ -194,7 +214,11 @@ fun LocalMusicScreen(
                     item {
                         LocalCollectionHeader(
                             songCount = localSongs.size,
-                            onPlayAll = { onSongClick(localSongs.first(), localSongs) }
+                            onPlayAll = { onSongClick(localSongs.first(), localSongs) },
+                            onShuffleAll = {
+                                val shuffled = localSongs.shuffled()
+                                if (shuffled.isNotEmpty()) onSongClick(shuffled.first(), shuffled)
+                            }
                         )
                     }
 
@@ -213,6 +237,11 @@ fun LocalMusicScreen(
                 }
             }
         }
+        }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 }
 
@@ -247,36 +276,58 @@ private fun SelectedFolderRow(
 }
 
 @Composable
-private fun LocalCollectionHeader(songCount: Int, onPlayAll: () -> Unit) {
+private fun LocalCollectionHeader(
+    songCount: Int,
+    onPlayAll: () -> Unit,
+    onShuffleAll: () -> Unit
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     ) {
-        Row(
-            modifier = Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("En este dispositivo", fontWeight = FontWeight.Bold)
+                    Text(
+                        "$songCount ${if (songCount == 1) "canción" else "canciones"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("En este dispositivo", fontWeight = FontWeight.Bold)
-                Text(
-                    "$songCount ${if (songCount == 1) "canción" else "canciones"}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            FilledIconButton(onClick = onPlayAll) {
-                Icon(Icons.Default.PlayArrow, contentDescription = "Reproducir todo")
+                FilledTonalButton(
+                    onClick = onPlayAll,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Reproducir todo")
+                }
+                OutlinedButton(
+                    onClick = onShuffleAll,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Mezclar")
+                }
             }
         }
     }

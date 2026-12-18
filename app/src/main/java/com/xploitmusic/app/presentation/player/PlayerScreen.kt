@@ -110,7 +110,7 @@ fun PlayerScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
-    val playlists by viewModel.playlists.collectAsState()
+    val playlists by viewModel.playlistsWithSongs.collectAsState()
 
     // Dynamic palette colors from album art
     val steelBlue = MaterialTheme.colorScheme.primary
