@@ -328,6 +328,61 @@ class ProviderGatewayImplTest {
     }
 
     @Test
+    fun `C-C2 descarta titulo con numero de pista 10 de YouTube general`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.search("arcangel") } returns
+            Result.success(listOf(song("track10", "10.arcangel ft. kastro - el leon")))
+
+        val result = gateway.search("arcangel")
+
+        assertThat(result.getOrNull()?.map { it.id }).doesNotContain("track10")
+    }
+
+    @Test
+    fun `C-C2 descarta titulo con numero de pista 15 de YouTube general`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.search("arcangel") } returns
+            Result.success(listOf(song("track15", "15. Arcangel Ft. Kastro - El León")))
+
+        val result = gateway.search("arcangel")
+
+        assertThat(result.getOrNull()?.map { it.id }).doesNotContain("track15")
+    }
+
+    @Test
+    fun `C-C2 conserva titulo sin numero de pista`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.search("arcangel") } returns
+            Result.success(listOf(song("plain", "Arcángel - Sigues Con Él")))
+
+        val result = gateway.search("arcangel")
+
+        assertThat(result.getOrNull()?.map { it.id }).contains("plain")
+    }
+
+    @Test
+    fun `C-C2 conserva titulo con decimal 3 punto 5`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.search("millones") } returns
+            Result.success(listOf(song("decimal", "3.5 Millones")))
+
+        val result = gateway.search("millones")
+
+        assertThat(result.getOrNull()?.map { it.id }).contains("decimal")
+    }
+
+    @Test
+    fun `C-C2 no filtra YouTube Music por numero de pista`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("YOUTUBE_MUSIC")
+        coEvery { youTubeMusicProvider.search("arcangel") } returns
+            Result.success(listOf(song("ytm-track", "10. Arcangel Feat. Kastro")))
+
+        val result = gateway.search("arcangel")
+
+        assertThat(result.getOrNull()?.map { it.id }).contains("ytm-track")
+    }
+
+    @Test
     fun `C-B el registro de origen se limita a 500 entradas`() = runTest {
         every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("PIPED")
         coEvery { pipedProvider.search("x") } returns

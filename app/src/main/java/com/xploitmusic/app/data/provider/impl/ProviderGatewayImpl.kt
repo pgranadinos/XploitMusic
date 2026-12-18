@@ -142,7 +142,8 @@ class ProviderGatewayImpl @Inject constructor(
     private fun filterGeneralYouTube(providerId: String, songs: List<Song>): List<Song> =
         if (providerId in GENERAL_YOUTUBE_PROVIDERS) {
             songs.filter {
-                it.durationSeconds in MIN_GENERAL_SONG_DURATION_SECONDS..MAX_SONG_DURATION_SECONDS
+                it.durationSeconds in MIN_GENERAL_SONG_DURATION_SECONDS..MAX_SONG_DURATION_SECONDS &&
+                    !TRACK_NUMBER_PREFIX.containsMatchIn(it.title.trim())
             }
         } else {
             songs
@@ -169,6 +170,7 @@ class ProviderGatewayImpl @Inject constructor(
 
     private companion object {
         private val GENERAL_YOUTUBE_PROVIDERS = setOf("LOCAL_YOUTUBE", "PIPED", "INVIDIOUS")
+        private val TRACK_NUMBER_PREFIX = Regex("^\\d{1,3}\\.(?!\\d)")
         private const val MIN_GENERAL_SONG_DURATION_SECONDS = 60L
         private const val MAX_SONG_DURATION_SECONDS = 600L
         private const val MAX_ORIGIN_ENTRIES = 500
