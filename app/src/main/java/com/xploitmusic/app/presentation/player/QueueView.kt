@@ -48,10 +48,12 @@ fun QueueView(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var removedIds by remember { mutableStateOf(emptySet<String>()) }
-    var pendingRemoval by remember { mutableStateOf<Song?>(null) }
+    var pendingRemoval by remember { mutableStateOf<PendingRemoval?>(null) }
+    var removalGeneration by remember { mutableIntStateOf(0) }
 
-    val visibleSongs = upNext.filterNot { it.id in removedIds }
+    val visibleSongs = upNext.filterIndexed { index, _ ->
+        index != pendingRemoval?.queueIndex
+    }
     val latestUpNext by rememberUpdatedState(upNext)
     val latestVisibleSongs by rememberUpdatedState(visibleSongs)
     val latestOnRemove by rememberUpdatedState(onRemove)
@@ -61,27 +63,41 @@ fun QueueView(
     fun finalizePending() {
         val pending = pendingRemoval ?: return
         pendingRemoval = null
-        val index = latestUpNext.indexOfFirst { it.id == pending.id }
-        if (index >= 0) latestOnRemove(index)
-        removedIds = removedIds - pending.id
+        if (latestUpNext.getOrNull(pending.queueIndex)?.id == pending.song.id) {
+            latestOnRemove(pending.queueIndex)
+        }
     }
 
-    fun requestRemoval(song: Song) {
-        if (pendingRemoval != null) {
+    fun requestRemoval(rowIndex: Int, song: Song) {
+        val previous = pendingRemoval
+        var queueIndex = queueIndexForRow(latestUpNext, latestVisibleSongs, rowIndex)
+        if (queueIndex < 0) return
+        var occurrence = latestUpNext.take(queueIndex).count { it.id == song.id }
+
+        if (previous != null) {
             snackbarHostState.currentSnackbarData?.dismiss()
             finalizePending()
+            if (previous.queueIndex < queueIndex) {
+                queueIndex -= 1
+                if (previous.song.id == song.id) occurrence -= 1
+            }
         }
-        removedIds = removedIds + song.id
-        pendingRemoval = song
+
+        val generation = ++removalGeneration
+        pendingRemoval = PendingRemoval(
+            queueIndex = queueIndex,
+            song = song,
+            occurrence = occurrence.coerceAtLeast(0),
+            generation = generation
+        )
         scope.launch {
             val result = snackbarHostState.showSnackbar(
                 message = "Canción eliminada de la cola",
                 actionLabel = "Deshacer",
                 duration = SnackbarDuration.Short
             )
-            if (pendingRemoval?.id == song.id) {
+            if (pendingRemoval?.generation == generation) {
                 if (result == SnackbarResult.ActionPerformed) {
-                    removedIds = removedIds - song.id
                     pendingRemoval = null
                 } else {
                     finalizePending()
@@ -90,25 +106,33 @@ fun QueueView(
         }
     }
 
+    LaunchedEffect(upNext) {
+        val pending = pendingRemoval ?: return@LaunchedEffect
+        val resolved = queueIndexForOccurrence(upNext, pending.song.id, pending.occurrence)
+        if (resolved < 0) {
+            // La canción pendiente pasó a ser la actual (o salió de la cola): cancelar.
+            snackbarHostState.currentSnackbarData?.dismiss()
+            pendingRemoval = null
+        } else if (resolved != pending.queueIndex) {
+            pendingRemoval = pending.copy(queueIndex = resolved)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             pendingRemoval?.let { pending ->
-                val index = latestUpNext.indexOfFirst { it.id == pending.id }
-                if (index >= 0) latestOnRemove(index)
+                if (latestUpNext.getOrNull(pending.queueIndex)?.id == pending.song.id) {
+                    latestOnRemove(pending.queueIndex)
+                }
             }
         }
     }
 
     val state = rememberReorderableLazyListState(onMove = { from, to ->
-        val visible = latestVisibleSongs
-        val fromSong = visible.getOrNull(from.index)
-        val toSong = visible.getOrNull(to.index)
-        if (fromSong != null && toSong != null) {
-            val fromOriginal = latestUpNext.indexOf(fromSong)
-            val toOriginal = latestUpNext.indexOf(toSong)
-            if (fromOriginal >= 0 && toOriginal >= 0) {
-                latestOnMove(fromOriginal, toOriginal)
-            }
+        val fromOriginal = queueIndexForRow(latestUpNext, latestVisibleSongs, from.index)
+        val toOriginal = queueIndexForRow(latestUpNext, latestVisibleSongs, to.index)
+        if (fromOriginal >= 0 && toOriginal >= 0) {
+            latestOnMove(fromOriginal, toOriginal)
         }
     })
 
@@ -141,20 +165,25 @@ fun QueueView(
                     .reorderable(state),
                 contentPadding = PaddingValues(bottom = 80.dp)
             ) {
-                itemsIndexed(items = visibleSongs, key = { _, item -> item.id }) { _, song ->
-                    ReorderableItem(state, key = song.id) { isDragging ->
+                itemsIndexed(
+                    items = visibleSongs,
+                    key = { rowIndex, item ->
+                        "${item.id}#${queueIndexForRow(upNext, visibleSongs, rowIndex)}"
+                    }
+                ) { index, song ->
+                    val rowKey = "${song.id}#${queueIndexForRow(upNext, visibleSongs, index)}"
+                    ReorderableItem(state, key = rowKey) { isDragging ->
                         val elevation by animateDpAsState(
                             if (isDragging) 8.dp else 0.dp,
                             label = "elevation"
                         )
                         val alpha = if (isDragging) 0.8f else 1f
-                        val originalIndex = upNext.indexOf(song)
 
                         SwipeToDismissBox(
                             state = rememberSwipeToDismissBoxState(
                                 confirmValueChange = { dismissValue ->
                                     if (dismissValue == SwipeToDismissBoxValue.EndToStart) {
-                                        requestRemoval(song)
+                                        requestRemoval(index, song)
                                         true
                                     } else {
                                         false
@@ -186,6 +215,16 @@ fun QueueView(
                                         .fillMaxWidth()
                                         .padding(vertical = 4.dp)
                                         .clickable {
+                                            var originalIndex =
+                                                queueIndexForRow(latestUpNext, latestVisibleSongs, index)
+                                            val pending = pendingRemoval
+                                            if (pending != null) {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                finalizePending()
+                                                if (pending.queueIndex < originalIndex) {
+                                                    originalIndex -= 1
+                                                }
+                                            }
                                             if (originalIndex >= 0) latestOnItemClick(originalIndex)
                                         }
                                         .shadow(elevation, MaterialTheme.shapes.extraSmall)
@@ -264,3 +303,50 @@ fun QueueView(
         )
     }
 }
+
+/**
+ * Maps a row of [visibleSongs] to its position in the real queue.
+ *
+ * [visibleSongs] must be [upNext] with zero or more items removed while keeping
+ * order. Walking both lists in order resolves duplicate song ids by position
+ * instead of by the first id match.
+ */
+internal fun queueIndexForRow(
+    upNext: List<Song>,
+    visibleSongs: List<Song>,
+    rowIndex: Int
+): Int {
+    if (rowIndex !in visibleSongs.indices) return -1
+    var visibleIndex = 0
+    for (queueIndex in upNext.indices) {
+        if (visibleIndex >= visibleSongs.size) break
+        if (upNext[queueIndex] == visibleSongs[visibleIndex]) {
+            if (visibleIndex == rowIndex) return queueIndex
+            visibleIndex++
+        }
+    }
+    return -1
+}
+
+internal fun queueIndexForOccurrence(
+    queue: List<Song>,
+    songId: String,
+    occurrence: Int
+): Int {
+    if (occurrence < 0) return -1
+    var seen = -1
+    for (index in queue.indices) {
+        if (queue[index].id == songId) {
+            seen++
+            if (seen == occurrence) return index
+        }
+    }
+    return -1
+}
+
+private data class PendingRemoval(
+    val queueIndex: Int,
+    val song: Song,
+    val occurrence: Int,
+    val generation: Int
+)

@@ -745,6 +745,9 @@ class PlayerViewModel @Inject constructor(
     fun removeSongFromQueue(index: Int) {
         if (index in upNext.value.indices) {
             queueManager.removeFromQueue(queueManager.currentIndex.value + 1 + index)
+            viewModelScope.launch {
+                playerRepository.removeUpcomingMediaItem(index)
+            }
         }
     }
 

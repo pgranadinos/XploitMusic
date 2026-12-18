@@ -338,8 +338,51 @@ class PlayerRepositoryImpl @Inject constructor(
             val currentIndex = controller.currentMediaItemIndex
             val firstUpcoming = currentIndex + 1
             if (currentIndex >= 0 && firstUpcoming < controller.mediaItemCount) {
+                val removedIds = (firstUpcoming until controller.mediaItemCount).map { index ->
+                    controller.getMediaItemAt(index).mediaId
+                }
                 controller.removeMediaItems(firstUpcoming, controller.mediaItemCount)
-                Log.d(TAG, "PlayerRepo: cleared prefetched media items")
+                Log.d(
+                    TAG,
+                    "PlayerRepo: cleared upcoming media items count=${removedIds.size} ids=$removedIds"
+                )
+            } else {
+                Log.d(
+                    TAG,
+                    "PlayerRepo: clearUpcomingMediaItems skipped: currentIndex=$currentIndex " +
+                        "mediaItemCount=${controller.mediaItemCount}"
+                )
+            }
+        }
+    }
+
+    override suspend fun removeUpcomingMediaItem(index: Int) {
+        if (index < 0) {
+            Log.d(TAG, "PlayerRepo: removeUpcomingMediaItem($index) skipped: out of range")
+            return
+        }
+        val controller = getController() ?: return
+        withContext(Dispatchers.Main) {
+            val currentIndex = controller.currentMediaItemIndex
+            val mediaItemCount = controller.mediaItemCount
+            val target = currentIndex + 1 + index
+            val allowed = currentIndex >= 0 && target > currentIndex && target < mediaItemCount
+            val mediaId = if (target in 0 until mediaItemCount) {
+                controller.getMediaItemAt(target).mediaId
+            } else {
+                "n/a"
+            }
+            Log.d(
+                TAG,
+                "PlayerRepo: removeUpcomingMediaItem(index=$index) mediaId=$mediaId " +
+                    "mediaItemCount=$mediaItemCount currentMediaItemIndex=$currentIndex " +
+                    "target=$target allowed=$allowed"
+            )
+            if (allowed) {
+                controller.removeMediaItem(target)
+                Log.d(TAG, "PlayerRepo: removed upcoming media item at $target (upNext=$index)")
+            } else {
+                Log.d(TAG, "PlayerRepo: removeUpcomingMediaItem($index) skipped: out of range")
             }
         }
     }

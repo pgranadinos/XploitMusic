@@ -52,6 +52,7 @@ interface PlayerRepository {
     suspend fun prepare(url: String, song: Song)
     suspend fun addNextMediaItem(url: String, song: Song)
     suspend fun clearUpcomingMediaItems()
+    suspend fun removeUpcomingMediaItem(index: Int)
     suspend fun clearQueue()
     suspend fun hasNextMediaItem(): Boolean
     suspend fun skipToNext()
