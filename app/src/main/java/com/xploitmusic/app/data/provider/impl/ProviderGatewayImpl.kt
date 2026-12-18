@@ -33,6 +33,8 @@ class ProviderGatewayImpl @Inject constructor(
         operation: OperationType,
         isUsable: (T) -> Boolean = { true },
         keepBestEffort: Boolean = false,
+        sanitize: (String, T) -> T = { _, value -> value },
+        providerAllowlist: Set<String>? = null,
         action: suspend (MultimediaProvider) -> Result<T>
     ): Result<T> {
         val fallbackOrder = configManager.getFallbackOrder(operation)
@@ -40,6 +42,7 @@ class ProviderGatewayImpl @Inject constructor(
         var bestEffort: T? = null
 
         for (providerId in fallbackOrder.distinct()) {
+            if (providerAllowlist != null && providerId !in providerAllowlist) continue
             val provider = providers[providerId] ?: continue
             val startTime = System.currentTimeMillis()
             
@@ -54,12 +57,13 @@ class ProviderGatewayImpl @Inject constructor(
             
             result.fold(
                 onSuccess = {
-                    if (isUsable(it)) {
+                    val sanitized = sanitize(providerId, it)
+                    if (isUsable(sanitized)) {
                         metricsLogger.logSuccess(providerId, operation.name, latency)
-                        return Result.success(it)
+                        return Result.success(sanitized)
                     }
 
-                    if (bestEffort == null) bestEffort = it
+                    if (bestEffort == null) bestEffort = sanitized
                     val emptyResultError = ProviderError.NotFound(providerId)
                     metricsLogger.logError(providerId, operation.name, emptyResultError)
                     lastError = emptyResultError
@@ -100,6 +104,7 @@ class ProviderGatewayImpl @Inject constructor(
         return executeWithFallback(
             OperationType.SEARCH,
             isUsable = { songs -> songs.isNotEmpty() && SearchRelevance.matches(query, songs) },
+            sanitize = { providerId, songs -> recordOrigin(providerId, songs) },
             keepBestEffort = true
         ) { it.search(query) }
     }
@@ -113,7 +118,16 @@ class ProviderGatewayImpl @Inject constructor(
     }
 
     override suspend fun getRelated(videoId: String): Result<List<Song>> {
-        return executeWithFallback(OperationType.GET_RELATED, { it.isNotEmpty() }) { it.getRelated(videoId) }
+        // C-D: si la semilla es de YouTube Music, no rellenar con YouTube general.
+        val allowlist = if (originOf(videoId) == "YOUTUBE_MUSIC") setOf("YOUTUBE_MUSIC") else null
+        val result = executeWithFallback(
+            OperationType.GET_RELATED,
+            isUsable = { it.isNotEmpty() },
+            sanitize = { providerId, songs -> recordOrigin(providerId, songs) },
+            providerAllowlist = allowlist
+        ) { it.getRelated(videoId) }
+        // Restringido a YouTube Music: si falla o viene vacío, la radio devuelve vacío.
+        return if (allowlist != null) Result.success(result.getOrElse { emptyList() }) else result
     }
 
     override suspend fun getTrending(region: String): Result<List<Song>> {
@@ -122,5 +136,38 @@ class ProviderGatewayImpl @Inject constructor(
 
     override fun invalidateStream(videoId: String) {
         localYouTubeProvider.invalidateStream(videoId)
+    }
+
+    /** C-A: de YouTube general solo entran canciones de 1 s a 10 min. */
+    private fun filterGeneralYouTube(providerId: String, songs: List<Song>): List<Song> =
+        if (providerId in GENERAL_YOUTUBE_PROVIDERS) {
+            songs.filter { it.durationSeconds in 1..MAX_SONG_DURATION_SECONDS }
+        } else {
+            songs
+        }
+
+    // C-B: origen por id, acotado (LRU, 500 entradas).
+    private val originBySongId = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > MAX_ORIGIN_ENTRIES
+    }
+    private val originLock = Any()
+
+    private fun recordOrigin(providerId: String, songs: List<Song>): List<Song> {
+        noteOrigin(songs.map { it.id }, providerId)
+        return filterGeneralYouTube(providerId, songs)
+    }
+
+    override fun noteOrigin(songIds: List<String>, providerId: String) {
+        synchronized(originLock) { songIds.forEach { originBySongId[it] = providerId } }
+    }
+
+    override fun originOf(songId: String): String? =
+        synchronized(originLock) { originBySongId[songId] }
+
+    private companion object {
+        private val GENERAL_YOUTUBE_PROVIDERS = setOf("LOCAL_YOUTUBE", "PIPED", "INVIDIOUS")
+        private const val MAX_SONG_DURATION_SECONDS = 600L
+        private const val MAX_ORIGIN_ENTRIES = 500
     }
 }

@@ -72,4 +72,33 @@ class PipedProviderTest {
 
         assertThat(result.exceptionOrNull()).isInstanceOf(ProviderError.NotFound::class.java)
     }
+
+    private fun typedItem(
+        id: String,
+        title: String,
+        artist: String,
+        duration: Long = 180L,
+        type: String = "stream"
+    ) = PipedSearchResultItem(
+        url = "/watch?v=$id",
+        type = type,
+        title = title,
+        thumbnail = "",
+        uploaderName = artist,
+        duration = duration
+    )
+
+    @Test
+    fun `C-A descarta playlists mixes y canales`() = runTest {
+        coEvery { api.search("normal", "music_songs") } returns
+            response(
+                typedItem("pl", "Mix de YouTube", "Artist", type = "playlist"),
+                typedItem("ch", "Canal", "Artist", type = "channel"),
+                typedItem("ok", "Normal song", "Artist")
+            )
+
+        val result = provider.search("normal")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("ok")
+    }
 }

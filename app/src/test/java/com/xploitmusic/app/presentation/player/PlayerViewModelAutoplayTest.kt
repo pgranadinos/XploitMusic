@@ -39,8 +39,12 @@ class PlayerViewModelAutoplayTest {
     private val networkEventsFlow = MutableSharedFlow<String>(replay = 1)
     private val networkTypeFlow = MutableStateFlow("Wi-Fi")
 
-    private fun song(id: String, title: String = "Song $id", artist: String = "Artist"): Song =
-        Song(id, title, artist, "", 180)
+    private fun song(
+        id: String,
+        title: String = "Song $id",
+        artist: String = "Artist",
+        durationSeconds: Long = 180L
+    ): Song = Song(id, title, artist, "", durationSeconds)
 
     private fun recommendationPool(count: Int = 60): List<Song> =
         (1..count).map { i -> song("pool-$i", "Pool $i", "Artist ${((i - 1) % 6) + 1}") }
@@ -71,7 +75,8 @@ class PlayerViewModelAutoplayTest {
         offlineMgr: OfflineManager = mockk(relaxed = true),
         getStreamUseCase: com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase? = null,
         playerRepo: com.xploitmusic.app.domain.repository.PlayerRepository? = null,
-        skipHandler: SkipHandler? = null
+        skipHandler: SkipHandler? = null,
+        playlistRepo: com.xploitmusic.app.domain.repository.PlaylistRepository? = null
     ): PlayerViewModel {
         coEvery { offlineMgr.getOfflineFilePath(any()) } returns null
         val mockPlayerRepo: com.xploitmusic.app.domain.repository.PlayerRepository =
@@ -82,7 +87,8 @@ class PlayerViewModelAutoplayTest {
             coEvery { networkEvents } returns networkEventsFlow
         }
         val mockAnalyticsLogger: com.xploitmusic.app.core.analytics.XploitAnalyticsLogger = mockk(relaxed = true)
-        val mockPlaylistRepo: com.xploitmusic.app.domain.repository.PlaylistRepository = mockk(relaxed = true)
+        val mockPlaylistRepo: com.xploitmusic.app.domain.repository.PlaylistRepository =
+            playlistRepo ?: mockk(relaxed = true)
         val mockGetStream = getStreamUseCase
             ?: mockk<com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase>(relaxed = true)
         this.mockGetStream = mockGetStream
@@ -798,5 +804,546 @@ class PlayerViewModelAutoplayTest {
         val pendingField = vm.javaClass.getDeclaredField("autoplayReloadPending")
         pendingField.isAccessible = true
         assertThat(pendingField.getBoolean(vm)).isFalse()
+    }
+
+    @Test
+    fun `C-B si la cancion no viene de YouTube Music no se pide radio con su id`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("el-leon") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic(any()) } returns
+            Resource.Success(listOf(song("yt-artist", "Arcángel", "Arcángel")))
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("el-leon", "El León", "Arcángel"))
+        runCurrent()
+
+        coVerify(exactly = 0) { streamRepo.getRelatedSongs("el-leon") }
+        coVerify { streamRepo.searchYouTubeMusic("Arcángel") }
+    }
+
+    @Test
+    fun `C-B sin artista en YouTube Music la cola queda sola y se avisa`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("el-leon") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic(any()) } returns Resource.Error("Sin resultados")
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("el-leon", "El León", "Arcángel"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value).isEmpty()
+        assertThat(vm.errorMessage.value).isNotEmpty()
+    }
+
+    @Test
+    fun `C-B cancion de YouTube general siembra la radio con el artista de YouTube Music`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("el-leon") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic("Arcángel") } returns
+            Resource.Success(listOf(song("yt-artist", "Arcángel", "Arcángel")))
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("el-leon", "El León", "Arcángel"))
+        runCurrent()
+
+        coVerify(exactly = 0) { streamRepo.getRelatedSongs("el-leon") }
+        coVerify { streamRepo.getRelatedSongs("yt-artist") }
+    }
+
+    @Test
+    fun `C-B nombre de canal se resuelve al artista real de YouTube Music`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("general-channel") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic("arcangel") } returns
+            Resource.Success(listOf(song("yt-artist", "el leon", "Arcángel")))
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("general-channel", "10.arcangel ft. kastro - el leon (k-libre)", "10.arcangel"))
+        runCurrent()
+
+        coVerify { streamRepo.getRelatedSongs("yt-artist") }
+        coVerify(exactly = 0) { streamRepo.getRelatedSongs("general-channel") }
+    }
+
+    @Test
+    fun `C-B al saltar a B no se hereda la semilla de A`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("a-general") } returns "LOCAL_YOUTUBE"
+        every { streamRepo.songOrigin("b-ytmusic") } returns "YOUTUBE_MUSIC"
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(emptyList())
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("a-general", "A general", "Canal A"))
+        runCurrent()
+        queueManager.addToEndOfQueue(song("b-ytmusic", "B YT Music", "Artista B"))
+        runCurrent()
+        clearMocks(streamRepo, answers = false)
+
+        vm.playQueueItem(0) // B, primera fila de Próximas
+        runCurrent()
+
+        coVerify { streamRepo.getRelatedSongs("b-ytmusic") }
+        coVerify(exactly = 0) { streamRepo.getRelatedSongs("a-general") }
+    }
+
+    @Test
+    fun `C-B sin registro de origen se trata como YouTube Music`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("sin-registro", "Sin registro", "Artista"))
+        runCurrent()
+
+        coVerify { streamRepo.getRelatedSongs("sin-registro") }
+    }
+
+    @Test
+    fun `C-B consulta de artista limpia el titulo y el canal`() {
+        val query = artistSearchQuery(
+            title = "10.arcangel ft. kastro - el leon (k-libre)",
+            artist = "10.arcangel"
+        )
+
+        assertThat(query).isEqualTo("el leon arcangel")
+    }
+
+    @Test
+    fun `C-B el aviso de sin artista usa el titulo limpio`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("sin-artista") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic(any()) } returns Resource.Error("Sin resultados")
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("sin-artista", "10.arcangel ft. kastro - el leon (k-libre)", "10.arcangel"))
+        runCurrent()
+
+        assertThat(vm.errorMessage.value).contains("el leon")
+        assertThat(vm.errorMessage.value).doesNotContain("10.arcangel")
+    }
+
+    @Test
+    fun `C-B2 la consulta usa solo el canal limpio`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("general") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic(any()) } returns Resource.Success(emptyList())
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("general", "10.arcangel ft. kastro - el leon (k-libre)", "10.arcangel"))
+        runCurrent()
+
+        coVerify { streamRepo.searchYouTubeMusic("arcangel") }
+    }
+
+    @Test
+    fun `C-B2 se elige el primer resultado cuyo artista coincide`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("general") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic("arcangel") } returns Resource.Success(
+            listOf(
+                song("jadiel", "Para Que Volver", "Jadiel El Incomparable"),
+                song("arcangel-song", "Pa Que la Pases Bien", "Arcangel"),
+                song("otro", "Otra", "Otro")
+            )
+        )
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("general", "10.arcangel ft. kastro - el leon (k-libre)", "10.arcangel"))
+        runCurrent()
+
+        coVerify { streamRepo.getRelatedSongs("arcangel-song") }
+    }
+
+    @Test
+    fun `C-B2 coincide con acentos en el artista`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("general") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic("arcangel") } returns Resource.Success(
+            listOf(song("con-acento", "Tema", "Arcángel"))
+        )
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("general", "10.arcangel ft. kastro - el leon (k-libre)", "10.arcangel"))
+        runCurrent()
+
+        coVerify { streamRepo.getRelatedSongs("con-acento") }
+    }
+
+    @Test
+    fun `C-B2 sin coincidencia de artista la cola queda sola y se avisa`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("general") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic(any()) } returns Resource.Success(
+            listOf(song("otro", "Otra", "Otro Artista"))
+        )
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("general", "10.arcangel ft. kastro - el leon (k-libre)", "10.arcangel"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value).isEmpty()
+        assertThat(vm.errorMessage.value).isNotEmpty()
+    }
+
+    @Test
+    fun `C-B2 la coincidencia de artista es en una sola direccion`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        every { streamRepo.songOrigin("general") } returns "LOCAL_YOUTUBE"
+        coEvery { streamRepo.searchYouTubeMusic("arcangel") } returns Resource.Success(
+            listOf(
+                song("corto", "X", "Ar"),
+                song("correcto", "Pa Que la Pases Bien", "Arcángel")
+            )
+        )
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("general", "10.arcangel ft. kastro - el leon (k-libre)", "10.arcangel"))
+        runCurrent()
+
+        coVerify { streamRepo.getRelatedSongs("correcto") }
+    }
+
+    @Test
+    fun `C-D1 la radio fallida se rellena desde favoritos, playlists, descargas y más escuchadas`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(
+                song("fav1", "Fav 1", "Artista 1"),
+                song("fav2", "Fav 2", "Artista 2"),
+                song("fav3", "Fav 3", "Artista 3")
+            )
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(listOf(song("top1", "Más escuchada 1", "Artista 4")))
+        val playlistRepo = mockk<com.xploitmusic.app.domain.repository.PlaylistRepository>(relaxed = true)
+        every { playlistRepo.getAllPlaylistsWithSongs() } returns flowOf(
+            listOf(
+                com.xploitmusic.app.data.local.entity.PlaylistWithSongs(
+                    playlist = com.xploitmusic.app.data.local.entity.PlaylistEntity(playlistId = 1, name = "P"),
+                    songs = listOf(
+                        com.xploitmusic.app.data.local.entity.SongEntity("pl1", "Pl 1", "Artista 5", "", 180),
+                        com.xploitmusic.app.data.local.entity.SongEntity("pl2", "Pl 2", "Artista 6", "", 180)
+                    )
+                )
+            )
+        )
+        val offlineMgr = mockk<com.xploitmusic.app.data.repository.OfflineManager>(relaxed = true)
+        coEvery { offlineMgr.getOfflineFilePath(any()) } returns null
+        every { offlineMgr.getCompletedDownloads() } returns flowOf(
+            listOf(
+                com.xploitmusic.app.data.local.entity.DownloadedTrackEntity(
+                    songId = "dl1",
+                    title = "Dl 1",
+                    artist = "Artista 7",
+                    thumbnailUrl = "",
+                    durationSeconds = 180,
+                    status = "COMPLETED"
+                )
+            )
+        )
+
+        val vm = createViewModel(streamRepo, favoritesRepo, offlineMgr, playlistRepo = playlistRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista 0"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id })
+            .containsAtLeast("fav1", "fav2", "fav3", "pl1", "pl2", "dl1", "top1")
+    }
+
+    @Test
+    fun `C-D1 el pool local no repite la actual ni artista seguido`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(
+                song("actual", "Actual", "Artista X"),
+                song("m1", "M1", "Mismo Artista"),
+                song("m2", "M2", "Mismo Artista"),
+                song("o1", "O1", "Otro Artista")
+            )
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        val upcoming = queueManager.upNext.value
+        assertThat(upcoming).isNotEmpty()
+        assertThat(upcoming.map { it.id }).doesNotContain("actual")
+        val artists = listOf("Artista X") + upcoming.map { it.artist.trim().lowercase() }
+        assertThat(artists.zipWithNext().count { (a, b) -> a == b }).isEqualTo(0)
+    }
+
+    @Test
+    fun `C-D1 sin fuentes locales la cola queda vacia y se avisa`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(emptyList())
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value).isEmpty()
+        assertThat(vm.errorMessage.value).isNotEmpty()
+        val pendingField = vm.javaClass.getDeclaredField("autoplayReloadPending")
+        pendingField.isAccessible = true
+        assertThat(pendingField.getBoolean(vm)).isTrue()
+    }
+
+    @Test
+    fun `C-D1 un favorito de 25 minutos se excluye del relleno local`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("long", "Long", "Artista L", durationSeconds = 25 * 60L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("long")
+    }
+
+    @Test
+    fun `C-D1 un favorito con origen YouTube general de 3 minutos se excluye`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        every { streamRepo.songOrigin("general3") } returns "LOCAL_YOUTUBE"
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("general3", "General", "Artista G", durationSeconds = 180L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("general3")
+    }
+
+    @Test
+    fun `C-D1 un favorito de YouTube Music se conserva`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        every { streamRepo.songOrigin("ytm3") } returns "YOUTUBE_MUSIC"
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("ytm3", "Ytm", "Artista Y", durationSeconds = 180L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).contains("ytm3")
+    }
+
+    @Test
+    fun `C-D1 una cancion de playlist con duracion 0 se conserva`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(emptyList())
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+        val playlistRepo = mockk<com.xploitmusic.app.domain.repository.PlaylistRepository>(relaxed = true)
+        every { playlistRepo.getAllPlaylistsWithSongs() } returns flowOf(
+            listOf(
+                com.xploitmusic.app.data.local.entity.PlaylistWithSongs(
+                    playlist = com.xploitmusic.app.data.local.entity.PlaylistEntity(playlistId = 1, name = "P"),
+                    songs = listOf(
+                        com.xploitmusic.app.data.local.entity.SongEntity("zero", "Zero", "Artista Z", "", 0)
+                    )
+                )
+            )
+        )
+
+        val vm = createViewModel(streamRepo, favoritesRepo, playlistRepo = playlistRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).contains("zero")
+    }
+
+    @Test
+    fun `C-D1 un favorito de YouTube Music con duracion 0 se conserva`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        every { streamRepo.songOrigin("ytm0") } returns "YOUTUBE_MUSIC"
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("ytm0", "Ytm 0", "Artista Y", durationSeconds = 0L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).contains("ytm0")
+    }
+
+    @Test
+    fun `C-D1 un favorito de origen LOCAL_YOUTUBE con duracion 0 se excluye`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        every { streamRepo.songOrigin("gen0") } returns "LOCAL_YOUTUBE"
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("gen0", "Gen 0", "Artista G", durationSeconds = 0L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("gen0")
+    }
+
+    @Test
+    fun `C-D1 un favorito de origen desconocido con duracion 0 se conserva`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        every { streamRepo.songOrigin("null0") } returns null
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("null0", "Null 0", "Artista N", durationSeconds = 0L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).contains("null0")
+    }
+
+    @Test
+    fun `C-D1 un favorito de origen desconocido de 25 minutos se excluye`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        every { streamRepo.songOrigin("null-long") } returns null
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("null-long", "Null long", "Artista N", durationSeconds = 25 * 60L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("null-long")
+    }
+
+    @Test
+    fun `C-D1 un favorito de YouTube Music de 3 minutos se conserva`() = runTest(testDispatcher) {
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        every { streamRepo.songOrigin("ytm3") } returns "YOUTUBE_MUSIC"
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("ytm3", "Ytm 3", "Artista Y", durationSeconds = 180L))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("actual", "Actual", "Artista X"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).contains("ytm3")
     }
 }

@@ -10,6 +10,10 @@ interface StreamRepository {
     suspend fun searchSongs(query: String): Resource<List<Song>>
     suspend fun searchMixed(query: String): Resource<SearchResults>
     suspend fun getStreamInfo(songId: String): Resource<String> // Returns audio URL
+    /** Origen de [songId] según el último resultado de búsqueda/radio; null = desconocido. */
+    fun songOrigin(songId: String): String?
+    /** Búsqueda acotada a YouTube Music (para resolver el artista real). */
+    suspend fun searchYouTubeMusic(query: String): Resource<List<Song>>
 
     /**
      * URL de una subida alternativa del mismo tema, para cuando la pista

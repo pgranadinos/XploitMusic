@@ -228,11 +228,108 @@ class ProviderGatewayImplTest {
         coVerify(exactly = 0) { invidiousProvider.getStream(any()) }
     }
 
-    private fun song(id: String, title: String = "Song $id", artist: String = "Artist") = Song(
+    @Test
+    fun `C-A descarta de YouTube general lo que no es cancion`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns
+            listOf("YOUTUBE_MUSIC", "LOCAL_YOUTUBE")
+        coEvery { youTubeMusicProvider.search("leon") } returns
+            Result.failure(ProviderError.NotFound("YOUTUBE_MUSIC"))
+        coEvery { localYouTubeProvider.search("leon") } returns
+            Result.success(
+                listOf(
+                    song("long", "Leon largo", duration = 25 * 60L),
+                    song("zero", "Leon cero", duration = 0L),
+                    song("ok", "Leon", duration = 180L)
+                )
+            )
+
+        val result = gateway.search("leon")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("ok")
+    }
+
+    @Test
+    fun `C-A descarta de la radio de YouTube general lo que no es cancion`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.GET_RELATED) } returns
+            listOf("LOCAL_YOUTUBE")
+        coEvery { localYouTubeProvider.getRelated("seed") } returns
+            Result.success(
+                listOf(
+                    song("long", "Largo", duration = 25 * 60L),
+                    song("zero", "Cero", duration = 0L),
+                    song("ok", "Cancion", duration = 180L)
+                )
+            )
+
+        val result = gateway.getRelated("seed")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("ok")
+    }
+
+    @Test
+    fun `C-A no filtra YouTube Music`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns
+            listOf("YOUTUBE_MUSIC")
+        coEvery { youTubeMusicProvider.search("leon") } returns
+            Result.success(
+                listOf(
+                    song("long", "Leon largo", duration = 25 * 60L),
+                    song("zero", "Leon cero", duration = 0L)
+                )
+            )
+
+        val result = gateway.search("leon")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("long", "zero")
+    }
+
+    @Test
+    fun `C-B el registro de origen se limita a 500 entradas`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("PIPED")
+        coEvery { pipedProvider.search("x") } returns
+            Result.success((0..500).map { song("id-$it", "Cancion $it") })
+
+        gateway.search("x")
+
+        assertThat(gateway.originOf("id-0")).isNull()
+        assertThat(gateway.originOf("id-500")).isEqualTo("PIPED")
+    }
+
+    @Test
+    fun `C-D semilla de YouTube Music no rellena con YouTube general`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.SEARCH) } returns listOf("YOUTUBE_MUSIC")
+        coEvery { youTubeMusicProvider.search("q") } returns Result.success(listOf(song("seed")))
+        gateway.search("q")
+
+        every { configManager.getFallbackOrder(OperationType.GET_RELATED) } returns
+            listOf("YOUTUBE_MUSIC", "LOCAL_YOUTUBE")
+        coEvery { youTubeMusicProvider.getRelated("seed") } returns Result.success(emptyList())
+        coEvery { localYouTubeProvider.getRelated("seed") } returns
+            Result.success(listOf(song("general")))
+
+        val result = gateway.getRelated("seed")
+
+        assertThat(result.getOrNull()).isEmpty()
+    }
+
+    @Test
+    fun `C-D sin origen la radio sigue usando YouTube general`() = runTest {
+        every { configManager.getFallbackOrder(OperationType.GET_RELATED) } returns
+            listOf("YOUTUBE_MUSIC", "LOCAL_YOUTUBE")
+        coEvery { youTubeMusicProvider.getRelated("sin-origen") } returns Result.success(emptyList())
+        coEvery { localYouTubeProvider.getRelated("sin-origen") } returns
+            Result.success(listOf(song("general")))
+
+        val result = gateway.getRelated("sin-origen")
+
+        assertThat(result.getOrNull()?.map { it.id }).containsExactly("general")
+    }
+
+    private fun song(id: String, title: String = "Song $id", artist: String = "Artist", duration: Long = 180L) = Song(
         id = id,
         title = title,
         artist = artist,
         thumbnailUrl = "",
-        durationSeconds = 180L
+        durationSeconds = duration
     )
 }

@@ -747,6 +747,8 @@ class PlayerViewModel @Inject constructor(
         val absoluteIndex = queueManager.currentIndex.value + 1 + upNextIndex
         val song = queueManager.jumpAndReorder(absoluteIndex)
         if (song != null) {
+            // La sesión de autoplay pasa a ser la canción elegida, no la playlist anterior.
+            originalPlaylist = listOf(song)
             val generation = ++_playGeneration
             _autoSkipJob?.cancel()
             _skipJob?.cancel()
@@ -1202,7 +1204,7 @@ class PlayerViewModel @Inject constructor(
                 poolGeneration = generation
             }
 
-            val seeds = AutoplaySeeds.select(originalPlaylist.ifEmpty { listOf(seedSong) })
+            val seeds = autoplaySeedsFor(seedSong)
             if (seeds.isEmpty()) {
                 autoplayReloadPending = false
                 return
@@ -1293,7 +1295,19 @@ class PlayerViewModel @Inject constructor(
                 if (autoplayPool.isNotEmpty()) takeFromPool(desired - selected.size)
 
                 if (selected.isEmpty() && autoplayPool.isEmpty()) {
+                    // C-D1: la radio no dio nada; rellenar desde fuentes locales.
+                    fillLocalAutoplayPool()
+                    if (autoplayPool.isNotEmpty()) takeFromPool(desired)
+                }
+
+                if (selected.isEmpty() && autoplayPool.isEmpty()) {
                     autoplayReloadPending = hadError
+                    if (_errorMessage.value == null &&
+                        playbackLogManager.currentNetworkType.value != "Sin red"
+                    ) {
+                        _errorMessage.value =
+                            "No se pudo cargar la radio ni el pool local; la cola queda como está."
+                    }
                     return
                 }
 
@@ -1880,4 +1894,105 @@ class PlayerViewModel @Inject constructor(
 
         return result
     }
+
+    /**
+     * C-D1: rellena el pool con candidatos locales cuando la radio falla o viene vacía.
+     * Orden: favoritos, canciones de playlists, descargas y más escuchadas.
+     */
+    private suspend fun fillLocalAutoplayPool(): Int {
+        val existing = queueManager.queue.value.mapTo(mutableSetOf()) { it.id } + queueManager.playedIds
+        val before = autoplayPool.size
+
+        fun add(songs: List<Song>) {
+            for (song in songs) {
+                if (autoplayPool.size >= WeightedPoolSelector.POOL_SIZE) return
+                if (song.id in existing || autoplayPool.any { it.id == song.id }) continue
+                val origin = streamRepository.songOrigin(song.id)
+                if (origin in GENERAL_YOUTUBE_ORIGINS) continue
+                if (song.durationSeconds > MAX_LOCAL_SONG_DURATION_SECONDS) continue
+                autoplayPool.add(song)
+            }
+        }
+
+        suspend fun load(block: suspend () -> List<Song>) {
+            val songs = try {
+                block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            add(songs)
+        }
+
+        load { favoritesRepository.getFavorites().first() }
+        load {
+            playlistRepository.getAllPlaylistsWithSongs().first()
+                .flatMap { playlist ->
+                    playlist.songs.map {
+                        Song(it.id, it.title, it.artist, it.thumbnailUrl, it.durationSeconds)
+                    }
+                }
+        }
+        load {
+            offlineManager.getCompletedDownloads().first().map {
+                Song(it.songId, it.title, it.artist, it.thumbnailUrl, it.durationSeconds)
+            }
+        }
+        load { favoritesRepository.getMostPlayed().first() }
+
+        return autoplayPool.size - before
+    }
+
+    private suspend fun autoplaySeedsFor(seedSong: Song): List<Song> {        val origin = streamRepository.songOrigin(seedSong.id)
+        if (origin.isNullOrBlank() || origin == "YOUTUBE_MUSIC") {
+            return AutoplaySeeds.select(originalPlaylist.ifEmpty { listOf(seedSong) })
+        }
+        val channel = cleanChannelName(seedSong.artist)
+        val ytMusicSongs =
+            (streamRepository.searchYouTubeMusic(channel) as? Resource.Success)?.data.orEmpty()
+        val match = ytMusicSongs.firstOrNull { artistMatchesChannel(it.artist, channel) }
+        if (match == null) {
+            _errorMessage.value =
+                "No se encontró '${cleanTitleForArtistSearch(seedSong.title)}' en YouTube Music; la cola queda con esta canción."
+            return emptyList()
+        }
+        return listOf(match)
+    }
+}
+
+private const val MAX_LOCAL_SONG_DURATION_SECONDS = 600L
+private val GENERAL_YOUTUBE_ORIGINS = setOf("LOCAL_YOUTUBE", "PIPED", "INVIDIOUS")
+
+/** Limpieza aprobada del título para buscar el artista real en YouTube Music. */
+internal fun cleanTitleForArtistSearch(title: String): String {
+    var clean = title.replace(Regex("\\([^)]*\\)|\\[[^]]*\\]"), " ").trim()
+    val dash = clean.lastIndexOf(" - ")
+    if (dash >= 0) clean = clean.substring(dash + 3).trim()
+    clean = clean.replace(Regex("(?i)\\b(ft|feat|con)\\b.*$"), " ").trim()
+    return clean.ifBlank { title.trim() }
+}
+
+internal fun cleanChannelName(artist: String): String =
+    artist.replace(Regex("^[\\d.\\s]+"), "").trim()
+
+internal fun normalizeArtistName(value: String): String =
+    java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
+        .lowercase(java.util.Locale.ROOT)
+        .trim()
+
+/** Coincidencia por contención entre el artista del resultado y el canal limpio. */
+internal fun artistMatchesChannel(artist: String, channel: String): Boolean {
+    val normalizedChannel = normalizeArtistName(channel)
+    if (normalizedChannel.isBlank()) return false
+    val normalizedArtist = normalizeArtistName(artist)
+    if (normalizedArtist.isBlank()) return false
+    return normalizedArtist.contains(normalizedChannel)
+}
+
+internal fun artistSearchQuery(title: String, artist: String): String {
+    val cleanTitle = cleanTitleForArtistSearch(title)
+    val cleanChannel = cleanChannelName(artist)
+    return if (cleanChannel.isBlank()) cleanTitle else "$cleanTitle $cleanChannel"
 }

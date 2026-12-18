@@ -9,4 +9,8 @@ interface ProviderGateway {
     suspend fun getRelated(videoId: String): Result<List<Song>>
     suspend fun getTrending(region: String): Result<List<Song>>
     fun invalidateStream(videoId: String)
+    /** Proveedor que sirvió [songId] en la última búsqueda/radio; null si no hay registro. */
+    fun originOf(songId: String): String?
+    /** Registra el proveedor que sirvió [songIds] (origen para la semilla de autoplay). */
+    fun noteOrigin(songIds: List<String>, providerId: String)
 }

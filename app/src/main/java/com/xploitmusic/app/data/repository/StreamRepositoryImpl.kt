@@ -116,6 +116,23 @@ class StreamRepositoryImpl @Inject constructor(
         gateway.invalidateStream(songId)
     }
 
+    override fun songOrigin(songId: String): String? = gateway.originOf(songId)
+
+    override suspend fun searchYouTubeMusic(query: String): Resource<List<Song>> = try {
+        val songs = youtubeMusicClient.searchSongs(query)
+        if (songs.isEmpty()) {
+            Resource.Error("Sin resultados en YouTube Music")
+        } else {
+            // C-E1: los resultados de YouTube Music quedan registrados con ese origen.
+            gateway.noteOrigin(songs.map { it.id }, "YOUTUBE_MUSIC")
+            Resource.Success(songs)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Resource.Error("Error buscando en YouTube Music: ${e.localizedMessage}")
+    }
+
     override suspend fun getAlternativeStream(song: Song): String? {
         val startTime = System.currentTimeMillis()
         val url = alternativeStreamResolver.resolve(song)

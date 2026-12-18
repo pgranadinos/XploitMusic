@@ -15,6 +15,15 @@ import com.xploitmusic.app.domain.model.ChartEntry
 import com.xploitmusic.app.domain.model.CountryChart
 import com.xploitmusic.app.domain.model.LatamCountry
 import com.xploitmusic.app.data.provider.youtubemusic.YouTubeMusicClient
+import com.xploitmusic.app.data.provider.impl.BffProvider
+import com.xploitmusic.app.data.provider.impl.InvidiousProvider
+import com.xploitmusic.app.data.provider.impl.LocalYouTubeExtractorProvider
+import com.xploitmusic.app.data.provider.impl.PipedProvider
+import com.xploitmusic.app.data.provider.impl.ProviderGatewayImpl
+import com.xploitmusic.app.data.provider.impl.YouTubeMusicProvider
+import com.xploitmusic.app.domain.provider.OperationType
+import com.xploitmusic.app.domain.provider.config.ProviderConfigManager
+import io.mockk.every
 import kotlinx.coroutines.CancellationException
 
 class StreamRepositoryImplTest {
@@ -237,4 +246,59 @@ class StreamRepositoryImplTest {
         coVerify(exactly = 6) { gateway.search(any()) }
     }
 
+    private lateinit var realYtm: YouTubeMusicProvider
+    private lateinit var realLocal: LocalYouTubeExtractorProvider
+
+    private fun buildRealGateway(): ProviderGatewayImpl {
+        realYtm = mockk()
+        realLocal = mockk()
+        val bff = mockk<BffProvider>()
+        val piped = mockk<PipedProvider>()
+        val invidious = mockk<InvidiousProvider>()
+        every { realYtm.providerId } returns "YOUTUBE_MUSIC"
+        every { realLocal.providerId } returns "LOCAL_YOUTUBE"
+        every { bff.providerId } returns "XPLOIT_BFF"
+        every { piped.providerId } returns "PIPED"
+        every { invidious.providerId } returns "INVIDIOUS"
+        val config = mockk<ProviderConfigManager>()
+        every { config.getFallbackOrder(any()) } returns
+            listOf("YOUTUBE_MUSIC", "LOCAL_YOUTUBE", "PIPED", "INVIDIOUS")
+        return ProviderGatewayImpl(realYtm, realLocal, bff, piped, invidious, config, mockk(relaxed = true))
+    }
+
+    @Test
+    fun `C-E1 searchYouTubeMusic registra origen YOUTUBE_MUSIC`() = runTest {
+        val realGateway = buildRealGateway()
+        val repo = StreamRepositoryImpl(
+            realGateway, mockk(relaxed = true), youtubeMusicClient, mockk(relaxed = true), mockk(relaxed = true)
+        )
+        coEvery { youtubeMusicClient.searchSongs("arcangel") } returns listOf(
+            Song("ytm-1", "Uno", "Arcángel", "", 180),
+            Song("ytm-2", "Dos", "Arcángel", "", 180)
+        )
+
+        repo.searchYouTubeMusic("arcangel")
+
+        assertThat(realGateway.originOf("ytm-1")).isEqualTo("YOUTUBE_MUSIC")
+        assertThat(realGateway.originOf("ytm-2")).isEqualTo("YOUTUBE_MUSIC")
+    }
+
+    @Test
+    fun `C-E2 semilla de YouTube Music no cae a YouTube general en la radio`() = runTest {
+        val realGateway = buildRealGateway()
+        val repo = StreamRepositoryImpl(
+            realGateway, mockk(relaxed = true), youtubeMusicClient, mockk(relaxed = true), mockk(relaxed = true)
+        )
+        coEvery { youtubeMusicClient.searchSongs("arcangel") } returns
+            listOf(Song("ytm-seed", "Seed", "Arcángel", "", 180))
+        repo.searchYouTubeMusic("arcangel")
+        coEvery { realYtm.getRelated("ytm-seed") } returns Result.success(emptyList())
+        coEvery { realLocal.getRelated("ytm-seed") } returns
+            Result.success(listOf(Song("general", "General", "Canal", "", 180)))
+
+        val result = realGateway.getRelated("ytm-seed")
+
+        assertThat(result.getOrNull()).isEmpty()
+        coVerify(exactly = 0) { realLocal.getRelated("ytm-seed") }
+    }
 }
