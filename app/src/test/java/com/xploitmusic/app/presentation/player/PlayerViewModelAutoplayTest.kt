@@ -76,7 +76,8 @@ class PlayerViewModelAutoplayTest {
         getStreamUseCase: com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase? = null,
         playerRepo: com.xploitmusic.app.domain.repository.PlayerRepository? = null,
         skipHandler: SkipHandler? = null,
-        playlistRepo: com.xploitmusic.app.domain.repository.PlaylistRepository? = null
+        playlistRepo: com.xploitmusic.app.domain.repository.PlaylistRepository? = null,
+        tasteSignalDao: com.xploitmusic.app.data.local.dao.TasteSignalDao? = null
     ): PlayerViewModel {
         coEvery { offlineMgr.getOfflineFilePath(any()) } returns null
         val mockPlayerRepo: com.xploitmusic.app.domain.repository.PlayerRepository =
@@ -108,7 +109,8 @@ class PlayerViewModelAutoplayTest {
             queueManager = queueManager,
             offlineManager = offlineMgr,
             analyticsLogger = mockAnalyticsLogger,
-            playbackLogManager = mockPlaybackLogManager
+            playbackLogManager = mockPlaybackLogManager,
+            tasteSignalDao = tasteSignalDao
         )
     }
 
@@ -1345,5 +1347,189 @@ class PlayerViewModelAutoplayTest {
         runCurrent()
 
         assertThat(queueManager.upNext.value.map { it.id }).contains("ytm3")
+    }
+
+    private fun tasteSignal(songId: String, type: String, at: Long) =
+        com.xploitmusic.app.data.local.entity.TasteSignalEntity(
+            songId = songId,
+            type = type,
+            occurredAt = at
+        )
+
+    private fun tasteDao(
+        vararg signals: com.xploitmusic.app.data.local.entity.TasteSignalEntity
+    ): com.xploitmusic.app.data.local.dao.TasteSignalDao {
+        val dao = mockk<com.xploitmusic.app.data.local.dao.TasteSignalDao>(relaxed = true)
+        coEvery { dao.getSince(any()) } returns signals.toList()
+        return dao
+    }
+
+    private fun radioPool() = listOf(
+        song("excluida", "Excluida", "Artista E"),
+        song("ok", "Ok", "Artista O")
+    ) + recommendationPool(10)
+
+    @Test
+    fun `D2-1 una cancion con LOW_AFFINITY no entra en la radio`() = runTest(testDispatcher) {
+        val now = System.currentTimeMillis()
+        val dao = tasteDao(*Array(3) { tasteSignal("excluida", "EARLY_SKIP", now - 1_000L - it) })
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(radioPool())
+
+        val vm = createViewModel(streamRepo, tasteSignalDao = dao)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artista S"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("excluida")
+    }
+
+    @Test
+    fun `D2-1 una cancion con COOLDOWN no entra en la radio`() = runTest(testDispatcher) {
+        val now = System.currentTimeMillis()
+        val dao = tasteDao(
+            tasteSignal("excluida", "EARLY_SKIP", now - 1_000L),
+            tasteSignal("excluida", "EARLY_SKIP", now - 2_000L)
+        )
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(radioPool())
+
+        val vm = createViewModel(streamRepo, tasteSignalDao = dao)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artista S"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("excluida")
+    }
+
+    @Test
+    fun `D2-2 una cancion con MILD_PENALTY si entra`() = runTest(testDispatcher) {
+        val now = System.currentTimeMillis()
+        val dao = tasteDao(tasteSignal("excluida", "EARLY_SKIP", now - 1_000L))
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(radioPool())
+
+        val vm = createViewModel(streamRepo, tasteSignalDao = dao)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artista S"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).contains("excluida")
+    }
+
+    @Test
+    fun `D2-3 songWeights ordena los candidatos`() {
+        val now = System.currentTimeMillis()
+        val profile = com.xploitmusic.app.domain.recommendation.TasteProfileBuilder.build(
+            listOf(
+                tasteSignal("alta", "COMPLETE_PLAY", now - 1L),
+                tasteSignal("alta", "COMPLETE_PLAY", now - 2L),
+                tasteSignal("alta", "COMPLETE_PLAY", now - 3L),
+                tasteSignal("alta", "COMPLETE_PLAY", now - 4L)
+            ),
+            now
+        )
+
+        val ranked = com.xploitmusic.app.domain.recommendation.SongRecommendationSelector.scoreAndRank(
+            candidates = listOf(song("neutra", "Neutra", "A"), song("alta", "Alta", "B")),
+            tasteProfile = profile,
+            limit = 2
+        )
+
+        assertThat(ranked.first().song.id).isEqualTo("alta")
+    }
+
+    @Test
+    fun `D2-4 sin senales la radio es igual que antes`() = runTest(testDispatcher) {
+        val dao = tasteDao()
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Success(recommendationPool(60))
+
+        val vm = createViewModel(streamRepo, tasteSignalDao = dao)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artista S"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value).hasSize(30)
+    }
+
+    @Test
+    fun `D2-5 un favorito con LOW_AFFINITY no vuelve por el relleno local`() = runTest(testDispatcher) {
+        val now = System.currentTimeMillis()
+        val dao = tasteDao(*Array(3) { tasteSignal("fav-excluida", "EARLY_SKIP", now - 1_000L - it) })
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(
+                song("fav-excluida", "Excluida", "Artista E"),
+                song("fav-ok", "Ok", "Artista O")
+            )
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo, tasteSignalDao = dao)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artista S"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("fav-excluida")
+    }
+
+    @Test
+    fun `D2-5 un favorito con COOLDOWN no vuelve por el relleno local`() = runTest(testDispatcher) {
+        val now = System.currentTimeMillis()
+        val dao = tasteDao(
+            tasteSignal("fav-excluida", "EARLY_SKIP", now - 1_000L),
+            tasteSignal("fav-excluida", "EARLY_SKIP", now - 2_000L)
+        )
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("fav-excluida", "Excluida", "Artista E"))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo, tasteSignalDao = dao)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artista S"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).doesNotContain("fav-excluida")
+    }
+
+    @Test
+    fun `D2-5 un favorito con MILD_PENALTY si puede volver por el relleno local`() = runTest(testDispatcher) {
+        val now = System.currentTimeMillis()
+        val dao = tasteDao(tasteSignal("fav-leve", "EARLY_SKIP", now - 1_000L))
+        val streamRepo = mockk<com.xploitmusic.app.domain.repository.StreamRepository>(relaxed = true)
+        coEvery { streamRepo.getRelatedSongs(any()) } returns Resource.Error("radio caida")
+        val favoritesRepo = mockk<com.xploitmusic.app.domain.repository.FavoritesRepository>(relaxed = true)
+        every { favoritesRepo.getFavorites() } returns flowOf(
+            listOf(song("fav-leve", "Leve", "Artista L"))
+        )
+        every { favoritesRepo.getMostPlayed() } returns flowOf(emptyList())
+
+        val vm = createViewModel(streamRepo, favoritesRepo, tasteSignalDao = dao)
+        coEvery { mockGetStream(any()) } returns Resource.Success("http://audio/track")
+        coEvery { mockPlayerRepo.hasNextMediaItem() } returns false
+
+        vm.playSingleSong(song("seed", "Seed", "Artista S"))
+        runCurrent()
+
+        assertThat(queueManager.upNext.value.map { it.id }).contains("fav-leve")
     }
 }

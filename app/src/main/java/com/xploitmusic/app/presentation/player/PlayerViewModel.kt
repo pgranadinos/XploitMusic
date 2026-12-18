@@ -24,6 +24,8 @@ import com.xploitmusic.app.domain.repository.PlayerRepository
 import com.xploitmusic.app.domain.repository.QueueManager
 import com.xploitmusic.app.domain.repository.StreamRepository
 import com.xploitmusic.app.domain.recommendation.AutoplaySeeds
+import com.xploitmusic.app.domain.recommendation.TasteProfile
+import com.xploitmusic.app.domain.recommendation.TasteProfileBuilder
 import com.xploitmusic.app.domain.recommendation.SongRecommendationSelector
 import com.xploitmusic.app.domain.recommendation.WeightedPoolSelector
 import com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase
@@ -1226,6 +1228,13 @@ class PlayerViewModel @Inject constructor(
                 ?: queueManager.currentTrack.value?.artist
                 ?: seedSong.artist
 
+            val now = System.currentTimeMillis()
+            val tasteProfile = tasteSignalDao?.let { dao ->
+                TasteProfileBuilder.build(dao.getSince(now - TasteProfileBuilder.RETENTION_MS), now)
+            } ?: TasteProfile.EMPTY
+            // D2-2: los descartes altos no se reincorporan al pool.
+            autoplayPool.removeAll { tasteProfile.isExcluded(it.id) }
+
             val selected = mutableListOf<Song>()
             val seenCandidateIds = autoplayPool.mapTo(mutableSetOf()) { it.id }
             var candidatesSeen = autoplayPool.size
@@ -1252,6 +1261,7 @@ class PlayerViewModel @Inject constructor(
                     excludedIds = excludedIds,
                     limit = limit,
                     lastArtist = lastArtist,
+                    tasteProfile = tasteProfile,
                     random = random
                 )
                 if (picked.isNotEmpty()) {
@@ -1376,13 +1386,15 @@ class PlayerViewModel @Inject constructor(
         excludedIds: Set<String>,
         limit: Int,
         lastArtist: String?,
+        tasteProfile: TasteProfile,
         random: java.util.Random
     ): List<Song> {
         val ranked = SongRecommendationSelector.scoreAndRank(
             candidates = pool,
             seedBias = seedBias,
             excludedIds = excludedIds,
-            limit = pool.size
+            limit = pool.size,
+            tasteProfile = tasteProfile
         )
         return WeightedPoolSelector.select(
             candidates = ranked.map { WeightedPoolSelector.Candidate(it.song, it.finalScore) },
