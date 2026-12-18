@@ -46,8 +46,6 @@ private enum class LibraryTab(val label: String) {
     PLAYLISTS("Playlists"),
     FAVORITES("Favoritos"),
     RECENTS("Recientes"),
-    DOWNLOADS("Descargas"),
-    LOCAL("Local"),
     TOP("Más escuchadas")
 }
 
@@ -56,8 +54,6 @@ private enum class LibraryTab(val label: String) {
 fun LibraryScreen(
     onSongClick: (Song, List<Song>) -> Unit,
     onNavigateToSpotifyImport: () -> Unit = {},
-    onNavigateToDownloads: () -> Unit = {},
-    onNavigateToLocal: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToSearch: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel()
@@ -120,63 +116,47 @@ fun LibraryScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            if (selectedPlaylist == null) {
-                ScreenHeader(
-                    title = "Biblioteca",
-                    subtitle = "Tu música y tus colecciones",
-                    actions = {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (selectedPlaylist == null) {
+            ScreenHeader(
+                title = "Biblioteca",
+                subtitle = "Tu música y tus colecciones",
+                onSettingsClick = onNavigateToSettings,
+                actions = {
+                    if (selectedTab == LibraryTab.PLAYLISTS) {
                         IconButton(
-                            onClick = onNavigateToSettings,
+                            onClick = onNavigateToSpotifyImport,
                             modifier = Modifier
-                                .padding(end = 4.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
                         ) {
                             Icon(
-                                Icons.Default.Settings,
-                                contentDescription = "Ajustes",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                Icons.Default.CloudDownload,
+                                "Importar de Spotify",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
-                        if (selectedTab == LibraryTab.PLAYLISTS) {
-                            IconButton(
-                                onClick = onNavigateToSpotifyImport,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                            ) {
-                                Icon(
-                                    Icons.Default.CloudDownload,
-                                    "Importar de Spotify",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            IconButton(
-                                onClick = { viewModel.showCreatePlaylistDialog() },
-                                modifier = Modifier
-                                    .padding(end = 8.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    "Crear playlist",
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
+                        Spacer(Modifier.width(6.dp))
+                        IconButton(
+                            onClick = { viewModel.showCreatePlaylistDialog() },
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                "Crear playlist",
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
                         }
                     }
-                )
-            }
+                }
+            )
         }
-    ) { paddingValues ->
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
+                .weight(1f)
+                .fillMaxWidth()
                 .background(gradientBrush)
         ) {
             if (selectedPlaylist != null) {
@@ -206,21 +186,13 @@ fun LibraryScreen(
                             }
                             FilterChip(
                                 selected = selectedTab == tab,
-                                onClick = {
-                                    when (tab) {
-                                        LibraryTab.DOWNLOADS -> onNavigateToDownloads()
-                                        LibraryTab.LOCAL     -> onNavigateToLocal()
-                                        else -> selectedTab = tab
-                                    }
-                                },
+                                onClick = { selectedTab = tab },
                                 label = { Text(label) },
                                 leadingIcon = {
                                     val icon = when (tab) {
                                         LibraryTab.PLAYLISTS -> Icons.AutoMirrored.Filled.QueueMusic
                                         LibraryTab.FAVORITES -> Icons.Default.Favorite
                                         LibraryTab.RECENTS   -> Icons.Default.History
-                                        LibraryTab.DOWNLOADS -> Icons.Default.CloudDownload
-                                        LibraryTab.LOCAL     -> Icons.Default.MusicNote
                                         LibraryTab.TOP       -> Icons.AutoMirrored.Filled.TrendingUp
                                     }
                                     Icon(icon, null, modifier = Modifier.size(16.dp))
@@ -331,7 +303,6 @@ fun LibraryScreen(
                                 }
                             }
                         }
-                        LibraryTab.DOWNLOADS, LibraryTab.LOCAL -> Unit
                         LibraryTab.TOP -> {
                             if (mostPlayed.isEmpty()) {
                                 EmptyState(
@@ -397,7 +368,6 @@ private fun PlayShuffleActionBar(
 
 private const val DETAIL_HEADER_ITEMS = 1 // Counts the long-press instructions header text item in LazyColumn
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlaylistDetailView(
     pws: PlaylistWithSongs,
@@ -418,27 +388,10 @@ private fun PlaylistDetailView(
     })
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = {
-                Column {
-                    Text(
-                        pws.playlist.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        "${songs.size} ${if (songs.size == 1) "canción" else "canciones"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver")
-                }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+        ScreenHeader(
+            title = pws.playlist.name,
+            subtitle = "${songs.size} ${if (songs.size == 1) "canción" else "canciones"}",
+            onBackClick = onBack
         )
         if (songs.isNotEmpty()) {
             PlayShuffleActionBar(songs = songs, onSongClick = onSongClick)

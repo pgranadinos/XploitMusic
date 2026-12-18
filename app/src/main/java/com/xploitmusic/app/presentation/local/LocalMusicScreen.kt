@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -39,11 +38,9 @@ import com.xploitmusic.app.domain.model.LocalAudioFolder
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.presentation.components.SongListItem
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalMusicScreen(
     onSongClick: (Song, List<Song>) -> Unit,
-    onNavigateBack: () -> Unit = {},
     viewModel: LocalMusicViewModel = hiltViewModel()
 ) {
     val localSongs by viewModel.localSongs.collectAsState()
@@ -94,51 +91,33 @@ fun LocalMusicScreen(
         )
     )
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Música local", fontWeight = FontWeight.ExtraBold)
-                        Text(
-                            "Audio guardado en este dispositivo",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(gradientBrush)
+    ) {
+        if (permissionGranted) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { folderLauncher.launch(null) }) {
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = "Añadir carpeta")
+                }
+                if (selectedFolders.isNotEmpty() && !isLoading) {
+                    IconButton(onClick = viewModel::loadLocalSongs) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar música")
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Volver"
-                        )
-                    }
-                },
-                actions = {
-                    if (permissionGranted) {
-                        IconButton(onClick = { folderLauncher.launch(null) }) {
-                            Icon(Icons.Default.CreateNewFolder, contentDescription = "Añadir carpeta")
-                        }
-                    }
-                    if (permissionGranted && selectedFolders.isNotEmpty() && !isLoading) {
-                        IconButton(onClick = viewModel::loadLocalSongs) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Actualizar música")
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.95f),
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
-                )
-            )
+                }
+            }
         }
-    ) { paddingValues ->
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .background(gradientBrush),
+                .weight(1f)
+                .fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

@@ -49,6 +49,7 @@ import com.xploitmusic.app.presentation.components.SongListItem
 @Composable
 fun SearchScreen(
     onSongClick: (Song) -> Unit,
+    onNavigateToSettings: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val searchQuery by viewModel.searchQuery.collectAsState()
@@ -86,7 +87,8 @@ fun SearchScreen(
     ) {
         ScreenHeader(
             title = "Buscar",
-            subtitle = "Canciones, artistas y playlists"
+            subtitle = "Canciones, artistas y playlists",
+            onSettingsClick = onNavigateToSettings
         )
 
         // Search field — fixed at top, 56 dp height

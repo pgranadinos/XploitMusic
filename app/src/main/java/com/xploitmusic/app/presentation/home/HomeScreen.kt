@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +36,6 @@ import com.xploitmusic.app.presentation.components.ScreenHeader
 import com.xploitmusic.app.presentation.components.XploitAlbumCard
 import com.xploitmusic.app.presentation.components.XploitQuickPickCard
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     onSongClick: (Song, List<Song>) -> Unit,
@@ -55,62 +53,46 @@ fun HomeScreen(
         endY = 900f
     )
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            ScreenHeader(
-                title = {
-                    Text(
-                        "XploitMusic",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onBackground
+    Column(modifier = Modifier.fillMaxSize()) {
+        ScreenHeader(
+            title = {
+                Text(
+                    "XploitMusic",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            },
+            leading = {
+                Image(
+                    painter = painterResource(R.drawable.xploitmusic_brand_icon),
+                    contentDescription = "Icono de XploitMusic",
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(MaterialTheme.shapes.small)
+                )
+            },
+            onSettingsClick = onNavigateToSettings,
+            actions = {
+                IconButton(
+                    onClick = { viewModel.processHomeAction(HomeAction.RefreshAll) },
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                ) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = "Actualizar inicio",
+                        tint = MaterialTheme.colorScheme.primary
                     )
-                },
-                leading = {
-                    Image(
-                        painter = painterResource(R.drawable.xploitmusic_brand_icon),
-                        contentDescription = "Icono de XploitMusic",
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(MaterialTheme.shapes.small)
-                    )
-                },
-                actions = {
-                    IconButton(
-                        onClick = onNavigateToSettings,
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    ) {
-                        Icon(
-                            Icons.Default.Settings,
-                            contentDescription = "Ajustes",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.processHomeAction(HomeAction.RefreshAll) },
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                    ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = "Actualizar inicio",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
                 }
-            )
-        }
-    ) { paddingValues ->
+            }
+        )
+
         LazyColumn(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
+                .weight(1f)
+                .fillMaxWidth()
                 .background(gradientBrush),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {

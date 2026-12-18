@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.xploitmusic.app.core.theme.AppTheme
 import com.xploitmusic.app.core.util.PlaybackLogManager
 import com.xploitmusic.app.data.repository.OfflineManager
+import com.xploitmusic.app.domain.repository.DownloadStorageSettings
 import com.xploitmusic.app.domain.repository.QueueManager
 import com.xploitmusic.app.domain.repository.ShareMode
 import com.xploitmusic.app.domain.repository.ShareSettings
@@ -26,7 +27,8 @@ class SettingsViewModel @Inject constructor(
     private val offlineManager: OfflineManager,
     private val playbackLogManager: PlaybackLogManager,
     private val themeSettings: ThemeSettings,
-    private val shareSettings: ShareSettings
+    private val shareSettings: ShareSettings,
+    private val downloadStorageSettings: DownloadStorageSettings
 ) : ViewModel() {
 
     val isAutoplayEnabled: StateFlow<Boolean> = queueManager.isAutoplayEnabled
@@ -36,6 +38,8 @@ class SettingsViewModel @Inject constructor(
     val shareMode: StateFlow<ShareMode> = shareSettings.shareMode
 
     val shareClipSeconds: StateFlow<Int> = shareSettings.clipDurationSeconds
+
+    val maxStorageMb: StateFlow<Int> = downloadStorageSettings.maxStorageMb
 
     val storageUsedFormatted: StateFlow<String> = offlineManager.getStorageUsed()
         .map { bytes -> formatStorageSize(bytes) }
@@ -58,6 +62,10 @@ class SettingsViewModel @Inject constructor(
 
     fun setShareClipSeconds(seconds: Int) {
         shareSettings.setClipDuration(seconds)
+    }
+
+    fun setMaxStorageMb(megabytes: Int) {
+        downloadStorageSettings.setMaxStorageMb(megabytes)
     }
 
     fun clearAllDownloads() {

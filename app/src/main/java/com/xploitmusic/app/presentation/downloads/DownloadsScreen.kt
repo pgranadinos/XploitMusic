@@ -41,11 +41,10 @@ fun DownloadsScreen(
     val failedDownloads by viewModel.failedDownloads.collectAsState()
     val storageUsed by viewModel.storageUsedBytes.collectAsState()
     val maxStorage by viewModel.maxStorageBytes.collectAsState()
-    val wifiOnly by viewModel.wifiOnly.collectAsState()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var trackPendingDeletion by remember { mutableStateOf<DownloadedTrackEntity?>(null) }
-    val tabs = listOf("Biblioteca", "En proceso", "Ajustes")
+    val tabs = listOf("Descargadas", "En proceso")
     val offlineSongs = completedDownloads.map { track ->
         Song(
             id = track.songId,
@@ -63,96 +62,63 @@ fun DownloadsScreen(
         )
     )
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Descargas", fontWeight = FontWeight.ExtraBold)
-                        Text(
-                            "Tu música disponible sin conexión",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.95f),
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
-                )
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(backgroundBrush)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(backgroundBrush)
+    ) {
+
+        // Storage bar across all tabs
+        StorageIndicatorBar(
+            usedBytes = storageUsed,
+            maxBytes = maxStorage,
+            formatBytes = viewModel::formatBytes
+        )
+
+        // Tab row
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+            contentColor = MaterialTheme.colorScheme.primary
         ) {
-
-            // Storage bar across all tabs
-            StorageIndicatorBar(
-                usedBytes = storageUsed,
-                maxBytes = maxStorage,
-                formatBytes = viewModel::formatBytes
-            )
-
-            // Tab row
-            TabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                contentColor = MaterialTheme.colorScheme.primary
-            ) {
-                tabs.forEachIndexed { idx, label ->
-                    Tab(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        text = { Text(label, fontWeight = FontWeight.SemiBold) },
-                        icon = {
-                            val count = when (idx) {
-                                0 -> completedDownloads.size
-                                1 -> activeDownloads.size
-                                else -> 0
-                            }
-                            if (idx != 2) {
-                                Badge(containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
-                                    Text(count.toString())
-                                }
-                            }
-                        },
-                        selectedContentColor = MaterialTheme.colorScheme.primary,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            when (selectedTab) {
-                0 -> LibraryTab(
-                    completed = completedDownloads,
-                    failed = failedDownloads,
-                    onPlay = { track ->
-                        offlineSongs.firstOrNull { it.id == track.songId }?.let { song ->
-                            onSongClick(song, offlineSongs)
+            tabs.forEachIndexed { idx, label ->
+                Tab(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    text = { Text(label, fontWeight = FontWeight.SemiBold) },
+                    icon = {
+                        val count = when (idx) {
+                            0 -> completedDownloads.size
+                            else -> activeDownloads.size
+                        }
+                        Badge(containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+                            Text(count.toString())
                         }
                     },
-                    onDelete = { trackPendingDeletion = it },
-                    onRetry = viewModel::retryFailed,
-                    formatBytes = viewModel::formatBytes
-                )
-                1 -> ActiveTab(
-                    active = activeDownloads,
-                    onCancel = viewModel::cancelDownload
-                )
-                2 -> SettingsTab(
-                    maxStorageMb = (maxStorage / 1_048_576).toInt(),
-                    wifiOnly = wifiOnly,
-                    storageUsedFormatted = viewModel.formatBytes(storageUsed),
-                    onMaxStorageChange = viewModel::setMaxStorageMb,
-                    onWifiOnlyChange = viewModel::setWifiOnly,
-                    onClearCache = viewModel::clearCacheNow
+                    selectedContentColor = MaterialTheme.colorScheme.primary,
+                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        when (selectedTab) {
+            0 -> DownloadedTab(
+                completed = completedDownloads,
+                failed = failedDownloads,
+                onPlay = { track ->
+                    offlineSongs.firstOrNull { it.id == track.songId }?.let { song ->
+                        onSongClick(song, offlineSongs)
+                    }
+                },
+                onDelete = { trackPendingDeletion = it },
+                onRetry = viewModel::retryFailed,
+                formatBytes = viewModel::formatBytes
+            )
+            else -> ActiveTab(
+                active = activeDownloads,
+                onCancel = viewModel::cancelDownload
+            )
         }
     }
 
@@ -224,7 +190,7 @@ private fun StorageIndicatorBar(usedBytes: Long, maxBytes: Long, formatBytes: (L
 // ── Library Tab (completed + failed) ─────────────────────────────────────────
 
 @Composable
-private fun LibraryTab(
+private fun DownloadedTab(
     completed: List<DownloadedTrackEntity>,
     failed: List<DownloadedTrackEntity>,
     onPlay: (DownloadedTrackEntity) -> Unit,
@@ -360,125 +326,6 @@ private fun ActiveTab(
             }
             }
         }
-    }
-}
-
-// ── Settings Tab ─────────────────────────────────────────────────────────────
-
-@Composable
-private fun SettingsTab(
-    maxStorageMb: Int,
-    wifiOnly: Boolean,
-    storageUsedFormatted: String,
-    onMaxStorageChange: (Int) -> Unit,
-    onWifiOnlyChange: (Boolean) -> Unit,
-    onClearCache: () -> Unit
-) {
-    var sliderValue by remember(maxStorageMb) { mutableFloatStateOf(maxStorageMb.toFloat()) }
-    var showConfirmDialog by remember { mutableStateOf(false) }
-
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.86f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Límite de almacenamiento", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                    Spacer(Modifier.height(8.dp))
-                    Slider(
-                        value = sliderValue,
-                        onValueChange = { sliderValue = it },
-                        onValueChangeFinished = { onMaxStorageChange(sliderValue.toInt()) },
-                        valueRange = 100f..2048f,
-                        steps = 18
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("100 MB", style = MaterialTheme.typography.labelSmall)
-                        Text("${sliderValue.toInt()} MB seleccionado", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                        Text("2 GB", style = MaterialTheme.typography.labelSmall)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text("Usando: $storageUsedFormatted", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-
-        item {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.86f))
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Solo por Wi‑Fi", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                        Text("Descargar únicamente con una red Wi‑Fi", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(checked = wifiOnly, onCheckedChange = onWifiOnlyChange)
-                }
-            }
-        }
-
-        item {
-            OutlinedButton(
-                onClick = { showConfirmDialog = true },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-            ) {
-                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Optimizar almacenamiento")
-            }
-        }
-
-        item {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                )
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Default.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Uso responsable", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Las descargas están disponibles solo para contenido cuya fuente permite uso offline. " +
-                        "El contenido de terceros (YouTube/Piped) puede estar sujeto a restricciones de copyright. " +
-                        "Úsalo exclusivamente para uso personal y sin redistribución.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-
-    if (showConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showConfirmDialog = false },
-            title = { Text("¿Optimizar almacenamiento?") },
-            text = { Text("Se eliminarán las descargas menos usadas solo si superas el límite configurado.") },
-            confirmButton = {
-                TextButton(onClick = { onClearCache(); showConfirmDialog = false }) {
-                    Text("Limpiar", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfirmDialog = false }) { Text("Cancelar") }
-            }
-        )
     }
 }
 

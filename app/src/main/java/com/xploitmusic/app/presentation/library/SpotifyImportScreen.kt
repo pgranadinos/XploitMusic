@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
@@ -37,6 +36,7 @@ import com.xploitmusic.app.data.remote.SpotifyPlaylistDto
 import com.xploitmusic.app.data.repository.SpotifyMatchingEngine.MatchType
 import com.xploitmusic.app.domain.usecase.ImportProgress
 import com.xploitmusic.app.domain.usecase.TrackImportStatus
+import com.xploitmusic.app.presentation.components.ScreenHeader
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,36 +61,24 @@ fun SpotifyImportScreen(
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                title = { Text("Importar desde Spotify", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
-                    }
-                },
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            ScreenHeader(
+                title = "Importar desde Spotify",
+                onBackClick = onNavigateBack,
                 actions = {
                     if (userProfile != null && uiState is SpotifyImportState.PlaylistsLoaded) {
                         TextButton(onClick = { viewModel.logout() }) {
                             Text("Cerrar Sesión")
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.primary
-                )
+                }
             )
-        }
-    ) { paddingValues ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-        ) {
-            when (val state = uiState) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+            ) {
+                when (val state = uiState) {
                 is SpotifyImportState.CheckingAuth -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
@@ -158,7 +146,12 @@ fun SpotifyImportScreen(
                     )
                 }
             }
+            }
         }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 }
 

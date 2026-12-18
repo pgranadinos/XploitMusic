@@ -4,14 +4,21 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private var _openSpotifyImportState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         _openPlayerState.value = isPlayerIntent(intent)
         _openSpotifyImportState.value = isSpotifyImportIntent(intent)
@@ -140,9 +148,10 @@ fun XploitAppNavigation(
     }
 
     val bottomNavItems = listOf(
-        BottomNavItem("home",    "Inicio",    Icons.Default.Home),
-        BottomNavItem("search",  "Buscar",    Icons.Default.Search),
-        BottomNavItem("library", "Biblioteca", Icons.Default.LibraryMusic)
+        BottomNavItem("home",    "Inicio",       Icons.Default.Home),
+        BottomNavItem("search",  "Buscar",       Icons.Default.Search),
+        BottomNavItem("library", "Biblioteca",   Icons.Default.LibraryMusic),
+        BottomNavItem("device",  "Dispositivo",  Icons.Default.PhoneAndroid)
     )
 
     // Track current route to hide bottom bar on player screen
@@ -153,9 +162,14 @@ fun XploitAppNavigation(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             // Hide the entire bottom bar area when the full player is open
-            if (!isOnPlayerScreen) {
+            AnimatedVisibility(
+                visible = !isOnPlayerScreen,
+                enter = slideInVertically(animationSpec = tween(300)) { it } + fadeIn(tween(300)),
+                exit = slideOutVertically(animationSpec = tween(250)) { it } + fadeOut(tween(250))
+            ) {
                 Column {
                     // ── Mini-Player Overlay ───────────────────────────────────────
                     // Animates in/out based on whether a song is loaded.
@@ -191,7 +205,7 @@ fun XploitAppNavigation(
                                         icon = {
                                             Icon(
                                                 item.icon,
-                                                contentDescription = item.label
+                                                contentDescription = null
                                             )
                                         },
                                         label = {
@@ -229,7 +243,11 @@ fun XploitAppNavigation(
         NavHost(
             navController = navController,
             startDestination = "home",
-            modifier = Modifier.padding(paddingValues)
+            modifier = Modifier.padding(paddingValues),
+            enterTransition = { fadeIn(tween(200)) },
+            exitTransition = { fadeOut(tween(200)) },
+            popEnterTransition = { fadeIn(tween(200)) },
+            popExitTransition = { fadeOut(tween(200)) }
         ) {
             composable("home") {
                 com.xploitmusic.app.presentation.home.HomeScreen(
@@ -247,6 +265,9 @@ fun XploitAppNavigation(
                     onSongClick = { song ->
                         playerViewModel.playSingleSong(song)
                         navController.navigate("player")
+                    },
+                    onNavigateToSettings = {
+                        navController.navigate("settings")
                     }
                 )
             }
@@ -259,17 +280,22 @@ fun XploitAppNavigation(
                     onNavigateToSpotifyImport = {
                         navController.navigate("spotifyImport")
                     },
-                    onNavigateToDownloads = {
-                        navController.navigate("downloads")
-                    },
-                    onNavigateToLocal = {
-                        navController.navigate("local")
-                    },
                     onNavigateToSettings = {
                         navController.navigate("settings")
                     },
                     onNavigateToSearch = {
                         navController.navigate("search") { launchSingleTop = true }
+                    }
+                )
+            }
+            composable("device") {
+                com.xploitmusic.app.presentation.device.DeviceScreen(
+                    onSongClick = { song, playlist ->
+                        playerViewModel.playSong(song, playlist)
+                        navController.navigate("player")
+                    },
+                    onNavigateToSettings = {
+                        navController.navigate("settings")
                     }
                 )
             }
@@ -289,28 +315,27 @@ fun XploitAppNavigation(
                     onNavigateBack = { navController.popBackStack() }
                 )
             }
-            composable("downloads") {
-                com.xploitmusic.app.presentation.downloads.DownloadsScreen(
-                    onSongClick = { song, playlist ->
-                        playerViewModel.playSong(song, playlist)
-                        navController.navigate("player")
-                    }
-                )
-            }
-            composable("local") {
-                com.xploitmusic.app.presentation.local.LocalMusicScreen(
-                    onSongClick = { song, playlist ->
-                        playerViewModel.playSong(song, playlist)
-                        navController.navigate("player")
-                    },
-                    onNavigateBack = { navController.popBackStack() }
-                )
-            }
             composable(
                 route = "player",
                 deepLinks = listOf(
                     androidx.navigation.navDeepLink { uriPattern = "app://xploitmusic/player" }
-                )
+                ),
+                enterTransition = {
+                    slideInVertically(animationSpec = tween(300)) { fullHeight -> fullHeight } +
+                        fadeIn(tween(300))
+                },
+                exitTransition = {
+                    slideOutVertically(animationSpec = tween(250)) { fullHeight -> fullHeight } +
+                        fadeOut(tween(250))
+                },
+                popEnterTransition = {
+                    slideInVertically(animationSpec = tween(300)) { fullHeight -> fullHeight } +
+                        fadeIn(tween(300))
+                },
+                popExitTransition = {
+                    slideOutVertically(animationSpec = tween(250)) { fullHeight -> fullHeight } +
+                        fadeOut(tween(250))
+                }
             ) {
                 com.xploitmusic.app.presentation.player.PlayerScreen(
                     onBackClick = { navController.popBackStack() },

@@ -4,13 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.data.repository.OfflineManager
-import com.xploitmusic.app.domain.model.DownloadNetworkPreference
-import com.xploitmusic.app.domain.repository.DownloadNetworkSettings
+import com.xploitmusic.app.domain.repository.DownloadStorageSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -19,13 +16,8 @@ import javax.inject.Inject
 @HiltViewModel
 class DownloadsViewModel @Inject constructor(
     private val offlineManager: OfflineManager,
-    private val downloadNetworkSettings: DownloadNetworkSettings
+    private val downloadStorageSettings: DownloadStorageSettings
 ) : ViewModel() {
-
-    companion object {
-        // Default cap: 500 MB. User can change via settings slider.
-        private const val DEFAULT_MAX_BYTES = 500L * 1024 * 1024
-    }
 
     /** All download records (any status) */
     val allDownloads: StateFlow<List<DownloadedTrackEntity>> =
@@ -53,14 +45,14 @@ class DownloadsViewModel @Inject constructor(
         offlineManager.getStorageUsed()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
-    /** User-configured storage limit in bytes */
-    private val _maxStorageBytes = MutableStateFlow(DEFAULT_MAX_BYTES)
-    val maxStorageBytes: StateFlow<Long> = _maxStorageBytes.asStateFlow()
-
-    /** WiFi-only preference, persisted in DataStore */
-    val wifiOnly: StateFlow<Boolean> = downloadNetworkSettings.preference
-        .map { it == DownloadNetworkPreference.WIFI_ONLY }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    /** User-configured storage limit in bytes, shared with Ajustes */
+    val maxStorageBytes: StateFlow<Long> = downloadStorageSettings.maxStorageMb
+        .map { megabytes -> megabytes.toLong() * 1024 * 1024 }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            downloadStorageSettings.maxStorageMb.value.toLong() * 1024 * 1024
+        )
 
     // ── Actions ──
 
@@ -76,23 +68,6 @@ class DownloadsViewModel @Inject constructor(
         viewModelScope.launch {
             offlineManager.deleteDownload(songId)
         }
-    }
-
-    fun clearCacheNow() {
-        viewModelScope.launch {
-            offlineManager.evictIfNeeded(_maxStorageBytes.value)
-        }
-    }
-
-    fun setMaxStorageMb(megabytes: Int) {
-        _maxStorageBytes.value = megabytes.toLong() * 1024 * 1024
-    }
-
-    fun setWifiOnly(wifiOnly: Boolean) {
-        downloadNetworkSettings.setPreference(
-            if (wifiOnly) DownloadNetworkPreference.WIFI_ONLY
-            else DownloadNetworkPreference.MOBILE_ALLOWED
-        )
     }
 
     /** Format bytes as human-readable string (KB / MB) */

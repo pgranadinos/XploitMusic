@@ -183,6 +183,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(backgroundBrush)
+                .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             val isLandscape = maxWidth > maxHeight

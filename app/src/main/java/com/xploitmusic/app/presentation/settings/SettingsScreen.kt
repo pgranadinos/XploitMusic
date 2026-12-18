@@ -1,28 +1,42 @@
 package com.xploitmusic.app.presentation.settings
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import com.xploitmusic.app.core.theme.AppTheme
+import com.xploitmusic.app.core.theme.ArenaBackground
+import com.xploitmusic.app.core.theme.ArenaPrimary
+import com.xploitmusic.app.core.theme.NocheBackground
+import com.xploitmusic.app.core.theme.NochePrimary
 import com.xploitmusic.app.core.theme.textAccent
 import com.xploitmusic.app.domain.model.DownloadNetworkPreference
 import com.xploitmusic.app.domain.repository.ShareMode
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -31,8 +45,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.xploitmusic.app.BuildConfig
+import com.xploitmusic.app.presentation.components.ScreenHeader
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     onNavigateBack: () -> Unit,
@@ -48,34 +63,20 @@ fun SettingsScreen(
     val shareClipSeconds by viewModel.shareClipSeconds.collectAsState()
     val storageUsedFormatted by viewModel.storageUsedFormatted.collectAsState()
     val recentAuditLogs by viewModel.recentAuditLogs.collectAsState()
+    val maxStorageMb by viewModel.maxStorageMb.collectAsState()
 
     var showClearDownloadsDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Ajustes", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Volver"
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
-                )
-            )
-        },
-        containerColor = MaterialTheme.colorScheme.background
-    ) { paddingValues ->
+    Column(modifier = Modifier.fillMaxSize()) {
+        ScreenHeader(
+            title = "Ajustes",
+            onBackClick = onNavigateBack
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
@@ -146,12 +147,24 @@ fun SettingsScreen(
                             selected = themeMode == AppTheme.NOCHE,
                             onClick = { viewModel.setThemeMode(AppTheme.NOCHE) },
                             label = { Text("Noche") },
+                            leadingIcon = {
+                                ThemeSwatch(
+                                    background = NocheBackground,
+                                    accent = NochePrimary
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         FilterChip(
                             selected = themeMode == AppTheme.ARENA,
                             onClick = { viewModel.setThemeMode(AppTheme.ARENA) },
                             label = { Text("Arena") },
+                            leadingIcon = {
+                                ThemeSwatch(
+                                    background = ArenaBackground,
+                                    accent = ArenaPrimary
+                                )
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -229,7 +242,7 @@ fun SettingsScreen(
             }
 
             // ── Section 3: Descargas ──
-            SettingsSectionHeader(title = "Descargas", icon = Icons.Default.Storage)
+            SettingsSectionHeader(title = "Descargas", icon = Icons.Default.Download)
 
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -286,6 +299,35 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Límite de almacenamiento",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Las descargas más antiguas se liberan al superar este límite.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            STORAGE_LIMIT_OPTIONS.forEach { (megabytes, label) ->
+                                FilterChip(
+                                    selected = maxStorageMb == megabytes,
+                                    onClick = { viewModel.setMaxStorageMb(megabytes) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
                     OutlinedButton(
                         onClick = { showClearDownloadsDialog = true },
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -304,86 +346,8 @@ fun SettingsScreen(
                 }
             }
 
-            // ── Section 3: Diagnóstico ──
-            SettingsSectionHeader(title = "Diagnóstico", icon = Icons.Default.BugReport)
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                shape = MaterialTheme.shapes.medium
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = "Registra eventos de reproducción, red, Bluetooth y errores para auditar la app.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                viewModel.loadRecentLogs()
-                                showLogDialog = true
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Description, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Ver", fontSize = 12.sp)
-                        }
-
-                        Button(
-                            onClick = {
-                                val shareIntent = viewModel.getShareLogIntent()
-                                if (shareIntent != null) {
-                                    context.startActivity(android.content.Intent.createChooser(shareIntent, "Compartir Bitácora"))
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Compartir", fontSize = 12.sp)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { viewModel.markManualProblem() },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Flag, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Marcar error", fontSize = 11.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = { viewModel.clearLogs() },
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Borrar log", fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-
             // ── Section 4: Respaldo ──
-            SettingsSectionHeader(title = "Respaldo", icon = Icons.Default.Storage)
+            SettingsSectionHeader(title = "Respaldo", icon = Icons.Default.Backup)
 
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
@@ -406,7 +370,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Storage,
+                            imageVector = Icons.Default.Backup,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -416,7 +380,134 @@ fun SettingsScreen(
                 }
             }
 
-            // ── Section 5: Acerca de ──
+            // ── Section 5: Opciones avanzadas ──
+            SettingsSectionHeader(title = "Opciones avanzadas", icon = Icons.Default.Tune)
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { advancedExpanded = !advancedExpanded }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BugReport,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Diagnóstico y registro",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (advancedExpanded) "Contraer" else "Expandir"
+                        )
+                    }
+
+                    AnimatedVisibility(visible = advancedExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Registra eventos de reproducción, red, Bluetooth y errores para auditar la app.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.loadRecentLogs()
+                                        showLogDialog = true
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Description, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Ver", fontSize = 12.sp)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val shareIntent = viewModel.getShareLogIntent()
+                                        if (shareIntent != null) {
+                                            context.startActivity(android.content.Intent.createChooser(shareIntent, "Compartir Bitácora"))
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Compartir", fontSize = 12.sp)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.markManualProblem() },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Flag, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Marcar error", fontSize = 11.sp)
+                                }
+
+                                OutlinedButton(
+                                    onClick = { viewModel.clearLogs() },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Borrar log", fontSize = 11.sp)
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Git Commit",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = BuildConfig.GIT_COMMIT_HASH,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Section 6: Acerca de ──
             SettingsSectionHeader(title = "Acerca de", icon = Icons.Default.Info)
 
             Surface(
@@ -441,22 +532,6 @@ fun SettingsScreen(
                         Text(
                             text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Git Commit",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = BuildConfig.GIT_COMMIT_HASH,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -548,3 +623,34 @@ private fun SettingsSectionHeader(title: String, icon: ImageVector) {
         )
     }
 }
+
+@Composable
+private fun ThemeSwatch(background: Color, accent: Color) {
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(background)
+            .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+    }
+}
+
+private val STORAGE_LIMIT_OPTIONS = listOf(
+    256 to "256 MB",
+    512 to "512 MB",
+    1024 to "1 GB",
+    1536 to "1.5 GB",
+    2048 to "2 GB"
+)

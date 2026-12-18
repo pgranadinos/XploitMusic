@@ -1,12 +1,20 @@
 package com.xploitmusic.app.presentation.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -16,6 +24,8 @@ fun ScreenHeader(
     subtitle: String? = null,
     modifier: Modifier = Modifier,
     leading: @Composable (() -> Unit)? = null,
+    onBackClick: (() -> Unit)? = null,
+    onSettingsClick: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     Surface(
@@ -35,7 +45,15 @@ fun ScreenHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                if (leading != null) {
+                if (onBackClick != null) {
+                    IconButton(onClick = onBackClick) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Volver"
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                } else if (leading != null) {
                     leading()
                     Spacer(Modifier.width(10.dp))
                 }
@@ -55,6 +73,20 @@ fun ScreenHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 actions()
+                if (onSettingsClick != null) {
+                    IconButton(
+                        onClick = onSettingsClick,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    ) {
+                        Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "Ajustes",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
         }
     }
@@ -66,6 +98,8 @@ fun ScreenHeader(
     subtitle: String? = null,
     modifier: Modifier = Modifier,
     leading: @Composable (() -> Unit)? = null,
+    onBackClick: (() -> Unit)? = null,
+    onSettingsClick: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     ScreenHeader(
@@ -80,6 +114,8 @@ fun ScreenHeader(
         subtitle = subtitle,
         modifier = modifier,
         leading = leading,
+        onBackClick = onBackClick,
+        onSettingsClick = onSettingsClick,
         actions = actions
     )
 }
