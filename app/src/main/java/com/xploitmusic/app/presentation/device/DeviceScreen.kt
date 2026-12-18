@@ -26,7 +26,8 @@ import com.xploitmusic.app.presentation.local.LocalMusicScreen
 @Composable
 fun DeviceScreen(
     onSongClick: (Song, List<Song>) -> Unit,
-    onNavigateToSettings: () -> Unit = {}
+    onNavigateToSettings: () -> Unit = {},
+    playingSongId: String? = null
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Descargas", "Música local")
@@ -60,7 +61,10 @@ fun DeviceScreen(
         stateHolder.SaveableStateProvider(selectedTab) {
             when (selectedTab) {
                 0 -> DownloadsScreen(onSongClick = onSongClick)
-                else -> LocalMusicScreen(onSongClick = onSongClick)
+                else -> LocalMusicScreen(
+                    onSongClick = onSongClick,
+                    playingSongId = playingSongId
+                )
             }
         }
     }

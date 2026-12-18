@@ -126,6 +126,9 @@ fun XploitAppNavigation(
     val context = androidx.compose.ui.platform.LocalContext.current
     val playerViewModel: com.xploitmusic.app.presentation.player.PlayerViewModel =
         hiltViewModel(context as androidx.activity.ComponentActivity)
+    val currentSong by playerViewModel.currentSong.collectAsState()
+    val isPlaying by playerViewModel.isPlaying.collectAsState()
+    val playingSongId = currentSong?.id?.takeIf { isPlaying }
 
     // If launched from notification/deep link, navigate to player immediately
     // CRITICAL: Reset the trigger after navigating to prevent infinite re-navigation
@@ -268,7 +271,8 @@ fun XploitAppNavigation(
                     },
                     onNavigateToSettings = {
                         navController.navigate("settings")
-                    }
+                    },
+                    playingSongId = playingSongId
                 )
             }
             composable("library") {
@@ -285,7 +289,8 @@ fun XploitAppNavigation(
                     },
                     onNavigateToSearch = {
                         navController.navigate("search") { launchSingleTop = true }
-                    }
+                    },
+                    playingSongId = playingSongId
                 )
             }
             composable("device") {
@@ -296,7 +301,8 @@ fun XploitAppNavigation(
                     },
                     onNavigateToSettings = {
                         navController.navigate("settings")
-                    }
+                    },
+                    playingSongId = playingSongId
                 )
             }
             composable("settings") {

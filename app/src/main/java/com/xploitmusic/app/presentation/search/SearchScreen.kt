@@ -50,6 +50,7 @@ import com.xploitmusic.app.presentation.components.SongListItem
 fun SearchScreen(
     onSongClick: (Song) -> Unit,
     onNavigateToSettings: () -> Unit = {},
+    playingSongId: String? = null,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val searchQuery by viewModel.searchQuery.collectAsState()
@@ -190,7 +191,7 @@ fun SearchScreen(
                         }
                     }
                     is SearchState.Success -> {
-                        renderSearchResults(state.songs, state.channels, state.playlists) { song ->
+                        renderSearchResults(state.songs, state.channels, state.playlists, playingSongId) { song ->
                             viewModel.recordSearchClick(song)
                             onSongClick(song)
                         }
@@ -202,7 +203,7 @@ fun SearchScreen(
                                 icon = Icons.Default.WarningAmber
                             )
                         }
-                        renderSearchResults(state.songs, state.channels, state.playlists) { song ->
+                        renderSearchResults(state.songs, state.channels, state.playlists, playingSongId) { song ->
                             viewModel.recordSearchClick(song)
                             onSongClick(song)
                         }
@@ -237,6 +238,7 @@ private fun LazyListScope.renderSearchResults(
     songs: List<Song>,
     channels: List<SearchResultItem.ChannelResult>,
     playlists: List<SearchResultItem.PlaylistResult>,
+    playingSongId: String?,
     onSongClick: (Song) -> Unit
 ) {
     if (songs.isNotEmpty()) {
@@ -250,6 +252,7 @@ private fun LazyListScope.renderSearchResults(
             SongListItem(
                 song = song,
                 onClick = { onSongClick(song) },
+                isPlaying = song.id == playingSongId,
                 modifier = Modifier.padding(horizontal = 8.dp)
             )
         }

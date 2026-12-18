@@ -5,6 +5,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
@@ -28,6 +31,9 @@ fun SongListItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isPlaying: Boolean = false,
+    isFavorite: Boolean = false,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onToggleFavorite: (() -> Unit)? = null,
     onShareClick: (() -> Unit)? = null
 ) {
     Row(
@@ -105,7 +111,8 @@ fun SongListItem(
             )
         }
 
-        if (onShareClick != null) {
+        val hasMenu = onAddToPlaylist != null || onToggleFavorite != null || onShareClick != null
+        if (hasMenu) {
             Spacer(modifier = Modifier.width(4.dp))
             var showMenu by remember { mutableStateOf(false) }
             Box {
@@ -123,14 +130,43 @@ fun SongListItem(
                     expanded = showMenu,
                     onDismissRequest = { showMenu = false }
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Compartir") },
-                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                        onClick = {
-                            showMenu = false
-                            onShareClick()
-                        }
-                    )
+                    onAddToPlaylist?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("Añadir a playlist") },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                            },
+                            onClick = {
+                                showMenu = false
+                                action()
+                            }
+                        )
+                    }
+                    onToggleFavorite?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text(if (isFavorite) "Quitar de favoritos" else "Favorito") },
+                            leadingIcon = {
+                                Icon(
+                                    if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                action()
+                            }
+                        )
+                    }
+                    onShareClick?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("Compartir") },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                action()
+                            }
+                        )
+                    }
                 }
             }
         }

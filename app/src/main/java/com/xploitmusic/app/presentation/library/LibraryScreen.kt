@@ -56,6 +56,7 @@ fun LibraryScreen(
     onNavigateToSpotifyImport: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToSearch: () -> Unit = {},
+    playingSongId: String? = null,
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val allPlaylistsWithSongs by viewModel.allPlaylistsWithSongs.collectAsState()
@@ -77,6 +78,7 @@ fun LibraryScreen(
     var selectedTab by remember { mutableStateOf(LibraryTab.PLAYLISTS) }
     var playlistPendingDeletion by remember { mutableStateOf<PlaylistWithSongs?>(null) }
     var playlistPendingRename by remember { mutableStateOf<PlaylistWithSongs?>(null) }
+    var songPendingAdd by remember { mutableStateOf<Song?>(null) }
 
     BackHandler(enabled = selectedPlaylist != null) {
         viewModel.clearSelection()
@@ -112,6 +114,17 @@ fun LibraryScreen(
             onConfirm = {
                 viewModel.deletePlaylist(playlist.playlist.playlistId)
                 playlistPendingDeletion = null
+            }
+        )
+    }
+
+    songPendingAdd?.let { song ->
+        AddSongToPlaylistDialog(
+            playlists = allPlaylistsWithSongs.map { it.playlist },
+            onDismiss = { songPendingAdd = null },
+            onSelect = { playlistId ->
+                viewModel.addSongToPlaylist(playlistId, song)
+                songPendingAdd = null
             }
         )
     }
@@ -165,7 +178,11 @@ fun LibraryScreen(
                     onBack = { viewModel.clearSelection() },
                     onSongClick = { song, list -> onSongClick(song, list) },
                     onReorder = { from, to -> viewModel.reorderPlaylist(selectedPlaylist!!.playlist.playlistId, from, to) },
-                    onShare = onShare
+                    onShare = onShare,
+                    playingSongId = playingSongId,
+                    favoriteIds = favorites.mapTo(mutableSetOf()) { it.id },
+                    onToggleFavorite = { song -> viewModel.toggleFavorite(song) },
+                    onAddToPlaylist = { song -> songPendingAdd = song }
                 )
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -271,7 +288,15 @@ fun LibraryScreen(
                                                             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
                                                         )
                                                 ) {
-                                                    SongListItem(song, { onSongClick(song, favorites) }, onShareClick = { onShare(song) })
+                                                    SongListItem(
+                                                        song = song,
+                                                        onClick = { onSongClick(song, favorites) },
+                                                        isPlaying = song.id == playingSongId,
+                                                        isFavorite = true,
+                                                        onAddToPlaylist = { songPendingAdd = song },
+                                                        onToggleFavorite = { viewModel.toggleFavorite(song) },
+                                                        onShareClick = { onShare(song) }
+                                                    )
                                                 }
                                             }
                                         }
@@ -297,7 +322,16 @@ fun LibraryScreen(
                                         contentPadding = PaddingValues(bottom = 24.dp)
                                     ) {
                                         items(recents) { song ->
-                                            SongListItem(song, { onSongClick(song, recents) }, Modifier.padding(horizontal = 8.dp), onShareClick = { onShare(song) })
+                                            SongListItem(
+                                                song = song,
+                                                onClick = { onSongClick(song, recents) },
+                                                modifier = Modifier.padding(horizontal = 8.dp),
+                                                isPlaying = song.id == playingSongId,
+                                                isFavorite = favorites.any { it.id == song.id },
+                                                onAddToPlaylist = { songPendingAdd = song },
+                                                onToggleFavorite = { viewModel.toggleFavorite(song) },
+                                                onShareClick = { onShare(song) }
+                                            )
                                         }
                                     }
                                 }
@@ -374,7 +408,11 @@ private fun PlaylistDetailView(
     onBack: () -> Unit,
     onSongClick: (Song, List<Song>) -> Unit,
     onReorder: (Int, Int) -> Unit,
-    onShare: (Song) -> Unit
+    onShare: (Song) -> Unit,
+    playingSongId: String?,
+    favoriteIds: Set<String>,
+    onToggleFavorite: (Song) -> Unit,
+    onAddToPlaylist: (Song) -> Unit
 ) {
     val songs = pws.songs.map { entity ->
         Song(entity.id, entity.title, entity.artist, entity.thumbnailUrl, entity.durationSeconds, entity.streamUrl)
@@ -433,7 +471,15 @@ private fun PlaylistDetailView(
                                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
                                 )
                         ) {
-                            SongListItem(song, { onSongClick(song, songs) }, onShareClick = { onShare(song) })
+                            SongListItem(
+                                song = song,
+                                onClick = { onSongClick(song, songs) },
+                                isPlaying = song.id == playingSongId,
+                                isFavorite = song.id in favoriteIds,
+                                onAddToPlaylist = { onAddToPlaylist(song) },
+                                onToggleFavorite = { onToggleFavorite(song) },
+                                onShareClick = { onShare(song) }
+                            )
                         }
                     }
                 }
@@ -491,6 +537,38 @@ private fun EmptyState(
             }
         }
     }
+}
+
+@Composable
+private fun AddSongToPlaylistDialog(
+    playlists: List<com.xploitmusic.app.data.local.entity.PlaylistEntity>,
+    onDismiss: () -> Unit,
+    onSelect: (Long) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Añadir a playlist") },
+        text = {
+            if (playlists.isEmpty()) {
+                Text("No tienes playlists todavía.")
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(playlists, key = { it.playlistId }) { playlist ->
+                        TextButton(
+                            onClick = { onSelect(playlist.playlistId) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(playlist.name, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }
 
 @Composable

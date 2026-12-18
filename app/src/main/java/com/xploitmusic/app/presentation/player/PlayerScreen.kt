@@ -1,13 +1,20 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class
+)
 package com.xploitmusic.app.presentation.player
 
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -43,10 +50,14 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +68,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.xploitmusic.app.domain.model.Song
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 // Removed PlayerTab para mudar a BottomSheet UX@OptIn(ExperimentalMaterial3Api::class)
@@ -82,10 +94,12 @@ fun PlayerScreen(
     val songOriginTags by viewModel.songOriginTags.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    var downloadResetKey by remember { mutableIntStateOf(0) }
 
     val notificationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { isGranted ->
+        downloadResetKey++
         if (!isGranted) {
             coroutineScope.launch {
                 snackbarHostState.showSnackbar("Permiso de notificaciones necesario para ver el progreso de descarga.")
@@ -169,13 +183,43 @@ fun PlayerScreen(
 
     val lyrics by viewModel.lyrics.collectAsState()
     val isLyricsLoading by viewModel.isLyricsLoading.collectAsState()
-    val currentPos by viewModel.currentPosition.collectAsState()
-    val activeLyricText = remember(lyrics, currentPos) {
-        if (lyrics.isEmpty()) null
-        else {
-            val currentIndex = lyrics.indexOfLast { it.startTimeMs <= currentPos }
-            if (currentIndex >= 0) lyrics[currentIndex].text else null
-        }
+
+    val lyricsScrim = if (animDominant.luminance() > 0.5f) {
+        Color.Black.copy(alpha = 0.55f)
+    } else {
+        Color.Transparent
+    }
+
+    var minimizeOffsetY by remember { mutableFloatStateOf(0f) }
+    val minimizeThreshold = with(LocalDensity.current) { 96.dp.toPx() }
+    val minimizeDragModifier = Modifier.pointerInput(minimizeThreshold, onBackClick) {
+        detectVerticalDragGestures(
+            onVerticalDrag = { change, dragAmount ->
+                change.consume()
+                minimizeOffsetY = (minimizeOffsetY + dragAmount).coerceAtLeast(0f)
+            },
+            onDragEnd = {
+                if (minimizeOffsetY > minimizeThreshold) onBackClick()
+                minimizeOffsetY = 0f
+            },
+            onDragCancel = { minimizeOffsetY = 0f }
+        )
+    }
+
+    val onShareCurrent: () -> Unit = {
+        val position = viewModel.currentPosition.value
+        ShareHelper.shareSong(
+            context = context,
+            song = song,
+            lyricSnippet = activeLyricAt(lyrics, position),
+            startPositionMs = position,
+            onStatus = { message ->
+                coroutineScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(message)
+                }
+            }
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -188,10 +232,16 @@ fun PlayerScreen(
         ) {
             val isLandscape = maxWidth > maxHeight
 
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationY = minimizeOffsetY }
+            ) {
                 PlayerTopBar(
                     onBackClick = onBackClick,
-                    onQueueClick = { showQueueSheet = true }
+                    onQueueClick = { showQueueSheet = true },
+                    originLabel = songOriginTags[song.id]?.label,
+                    modifier = minimizeDragModifier
                 )
 
                 if (isLandscape) {
@@ -202,9 +252,12 @@ fun PlayerScreen(
                         PlayerArtwork(
                             song = song,
                             isLoading = isLoadingStream,
-                            viewModel = viewModel,
-                            durationMs = duration,
-                            modifier = Modifier.weight(0.9f).fillMaxHeight()
+                            onSwipeNext = viewModel::skipNext,
+                            onSwipePrevious = viewModel::skipPrevious,
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .fillMaxHeight()
+                                .then(minimizeDragModifier)
                         )
                         Spacer(modifier = Modifier.width(24.dp))
                         PlayerDetails(
@@ -219,8 +272,9 @@ fun PlayerScreen(
                             repeatMode = repeatMode,
                             downloadStatus = if (song.id.startsWith("local_")) "LOCAL" else downloadState?.status,
                             downloadProgress = downloadState?.progress ?: 0,
+                            downloadResetKey = downloadResetKey,
+                            isLoadingStream = isLoadingStream,
                             accent = steelBlue,
-                            currentOrigin = songOriginTags[song.id],
                             onLyricsClick = {
                                 viewModel.requestLyrics()
                                 showLyricsSheet = true
@@ -240,29 +294,19 @@ fun PlayerScreen(
                                     notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                                 }
                             },
-                            onShareClick = {
-                                ShareHelper.shareSong(
-                                    context = context,
-                                    song = song,
-                                    lyricSnippet = activeLyricText,
-                                    startPositionMs = viewModel.currentPosition.value,
-                                    onStatus = { message ->
-                                        coroutineScope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            snackbarHostState.showSnackbar(message)
-                                        }
-                                    }
-                                )
-                            }
+                            onShareClick = onShareCurrent
                         )
                     }
                 } else {
                     PlayerArtwork(
                         song = song,
                         isLoading = isLoadingStream,
-                        viewModel = viewModel,
-                        durationMs = duration,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
+                        onSwipeNext = viewModel::skipNext,
+                        onSwipePrevious = viewModel::skipPrevious,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .then(minimizeDragModifier)
                     )
                     PlayerDetails(
                         song = song,
@@ -275,8 +319,9 @@ fun PlayerScreen(
                         repeatMode = repeatMode,
                         downloadStatus = if (song.id.startsWith("local_")) "LOCAL" else downloadState?.status,
                         downloadProgress = downloadState?.progress ?: 0,
+                        downloadResetKey = downloadResetKey,
+                        isLoadingStream = isLoadingStream,
                         accent = steelBlue,
-                        currentOrigin = songOriginTags[song.id],
                         onLyricsClick = {
                             viewModel.requestLyrics()
                             showLyricsSheet = true
@@ -296,20 +341,7 @@ fun PlayerScreen(
                                 notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
                         },
-                        onShareClick = {
-                            ShareHelper.shareSong(
-                                context = context,
-                                song = song,
-                                lyricSnippet = activeLyricText,
-                                startPositionMs = viewModel.currentPosition.value,
-                                onStatus = { message ->
-                                    coroutineScope.launch {
-                                        snackbarHostState.currentSnackbarData?.dismiss()
-                                        snackbarHostState.showSnackbar(message)
-                                    }
-                                }
-                            )
-                        }
+                        onShareClick = onShareCurrent
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
@@ -378,24 +410,31 @@ fun PlayerScreen(
             containerColor = animDominant, // Use palette dominant for lyrics BG
             modifier = Modifier.fillMaxHeight(0.9f)
         ) {
-            if (lyrics.isNotEmpty()) {
-                IsolatedLyricsView(
-                    viewModel = viewModel,
-                    lyrics = lyrics
-                )
-            } else if (isLyricsLoading) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(color = Color.White)
-                    Spacer(Modifier.height(16.dp))
-                    Text("Buscando letra…", color = Color.White.copy(alpha = 0.8f))
-                }
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No se encontraron letras", color = Color.White.copy(alpha = 0.7f))
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(lyricsScrim)
+            ) {
+                if (lyrics.isNotEmpty()) {
+                    IsolatedLyricsView(
+                        viewModel = viewModel,
+                        lyrics = lyrics,
+                        contentColor = Color.White
+                    )
+                } else if (isLyricsLoading) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(color = Color.White)
+                        Spacer(Modifier.height(16.dp))
+                        Text("Buscando letra…", color = Color.White.copy(alpha = 0.8f))
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No se encontraron letras", color = Color.White.copy(alpha = 0.7f))
+                    }
                 }
             }
         }
@@ -405,9 +444,11 @@ fun PlayerScreen(
 @Composable
 private fun PlayerTopBar(
     onBackClick: () -> Unit,
-    onQueueClick: () -> Unit
+    onQueueClick: () -> Unit,
+    originLabel: String? = null,
+    modifier: Modifier = Modifier
 ) {
-    Box(modifier = Modifier.fillMaxWidth().height(52.dp)) {
+    Box(modifier = modifier.fillMaxWidth().height(56.dp)) {
         IconButton(
             onClick = onBackClick,
             modifier = Modifier.align(Alignment.CenterStart)
@@ -418,13 +459,26 @@ private fun PlayerTopBar(
                 tint = MaterialTheme.colorScheme.onBackground
             )
         }
-        Text(
-            "REPRODUCIENDO",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.84f),
-            modifier = Modifier.align(Alignment.Center)
-        )
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "REPRODUCIENDO",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.84f)
+            )
+            originLabel?.let { origin ->
+                Text(
+                    text = origin,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         IconButton(
             onClick = onQueueClick,
             modifier = Modifier.align(Alignment.CenterEnd)
@@ -452,91 +506,143 @@ fun calculateProgress(currentPositionMs: Long, durationMs: Long, durationSeconds
 }
 
 @Composable
-private fun PlayerArtwork(
-    song: Song,
-    isLoading: Boolean,
+private fun PlayButtonWithProgressRing(
     viewModel: PlayerViewModel,
-    durationMs: Long,
-    modifier: Modifier = Modifier
+    duration: Long,
+    durationSeconds: Long,
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    accent: Color
 ) {
-    val currentPositionMs by viewModel.currentPosition.collectAsState()
-    val progress = calculateProgress(currentPositionMs, durationMs, song.durationSeconds)
+    val currentPosition by viewModel.currentPosition.collectAsState()
+    val progress = calculateProgress(currentPosition, duration, durationSeconds)
 
-    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
-        val maxDim = minOf(maxWidth, maxHeight)
-        val ringSize = minOf(maxDim, 300.dp)
-        val artworkSize = minOf(maxDim * 0.8f, 240.dp)
-
-        Box(
-            modifier = Modifier.size(ringSize),
-            contentAlignment = Alignment.Center
-        ) {
-            // Anillo circular de progreso alrededor de la carátula (~300 dp en primary)
+    Box(modifier = Modifier.size(78.dp), contentAlignment = Alignment.Center) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.fillMaxSize(),
+                color = accent,
+                strokeWidth = 3.dp,
+                trackColor = accent.copy(alpha = 0.2f)
+            )
+        } else {
             CircularProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.primary,
-                strokeWidth = 3.5.dp,
-                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                color = accent,
+                strokeWidth = 3.dp,
+                trackColor = accent.copy(alpha = 0.2f)
             )
+        }
+        com.xploitmusic.app.presentation.components.XploitPlayButton(
+            isPlaying = isPlaying,
+            onClick = viewModel::togglePlayPause,
+            size = 68.dp,
+            containerColor = accent
+        )
+    }
+}
 
-            // Carátula cuadrada de 240 dp con esquinas de 24 dp
-            val coverShape = RoundedCornerShape(24.dp)
-            Box(
-                modifier = Modifier
-                    .size(artworkSize)
-                    .shadow(16.dp, coverShape)
-                    .clip(coverShape)
-                    .background(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.surfaceVariant,
-                                MaterialTheme.colorScheme.primaryContainer
-                            )
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!song.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = song.thumbnailUrl,
-                        contentDescription = "Carátula de ${song.title}",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.MusicNote,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.primary
+private fun activeLyricAt(
+    lyrics: List<com.xploitmusic.app.domain.model.LyricLine>,
+    positionMs: Long
+): String? {
+    if (lyrics.isEmpty()) return null
+    val index = lyrics.indexOfLast { it.startTimeMs <= positionMs }
+    return if (index >= 0) lyrics[index].text else null
+}
+
+@Composable
+private fun PlayerArtwork(
+    song: Song,
+    isLoading: Boolean,
+    onSwipeNext: () -> Unit,
+    onSwipePrevious: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val maxDim = minOf(maxWidth, maxHeight)
+        val artworkSize = minOf(maxDim * 0.8f, 240.dp)
+
+        val scope = rememberCoroutineScope()
+        val offsetX = remember { Animatable(0f) }
+        val threshold = with(LocalDensity.current) { 64.dp.toPx() }
+        val coverShape = RoundedCornerShape(24.dp)
+
+        Box(
+            modifier = Modifier
+                .size(artworkSize)
+                .graphicsLayer { translationX = offsetX.value }
+                .pointerInput(song.id, threshold) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch { offsetX.snapTo(offsetX.value + dragAmount) }
+                        },
+                        onDragEnd = {
+                            val value = offsetX.value
+                            when {
+                                value <= -threshold -> onSwipeNext()
+                                value >= threshold -> onSwipePrevious()
+                            }
+                            scope.launch { offsetX.animateTo(0f, spring()) }
+                        },
+                        onDragCancel = {
+                            scope.launch { offsetX.animateTo(0f, spring()) }
+                        }
                     )
                 }
+                .shadow(16.dp, coverShape)
+                .clip(coverShape)
+                .background(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            MaterialTheme.colorScheme.primaryContainer
+                        )
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!song.thumbnailUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = song.thumbnailUrl,
+                    contentDescription = "Carátula de ${song.title}",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.MusicNote,
+                    contentDescription = null,
+                    modifier = Modifier.size(64.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
 
-                if (isLoading) {
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+            if (isLoading) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                "Preparando audio…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "Preparando audio…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
@@ -556,13 +662,14 @@ private fun PlayerDetails(
     repeatMode: Int,
     downloadStatus: String?,
     downloadProgress: Int,
+    downloadResetKey: Int,
+    isLoadingStream: Boolean,
     accent: Color,
     onLyricsClick: () -> Unit,
     onPlaylistClick: () -> Unit,
     onFavoriteClick: () -> Unit,
     onDownloadClick: () -> Unit,
     onShareClick: () -> Unit,
-    currentOrigin: com.xploitmusic.app.domain.model.SongOrigin? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -577,7 +684,12 @@ private fun PlayerDetails(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.basicMarquee(
+                        iterations = Int.MAX_VALUE,
+                        delayMillis = 3000,
+                        initialDelayMillis = 2000
+                    )
                 )
                 Text(
                     text = song.artist,
@@ -586,14 +698,6 @@ private fun PlayerDetails(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                currentOrigin?.let { origin ->
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = origin.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                    )
-                }
             }
             AnimatedFavoriteButton(isFavorite = isFavorite, onClick = onFavoriteClick)
             Spacer(modifier = Modifier.width(4.dp))
@@ -616,7 +720,7 @@ private fun PlayerDetails(
         } else {
             song.durationSeconds.coerceIn(0L, Long.MAX_VALUE / 1_000L) * 1_000L
         }
-        IsolatedPlaybackSlider(viewModel = viewModel, duration = effectiveDuration, accent = accent)
+        PlaybackSeekSlider(viewModel = viewModel, duration = effectiveDuration, accent = accent)
         Spacer(modifier = Modifier.height(4.dp))
 
         Row(
@@ -640,11 +744,13 @@ private fun PlayerDetails(
                     modifier = Modifier.size(34.dp)
                 )
             }
-            com.xploitmusic.app.presentation.components.XploitPlayButton(
+            PlayButtonWithProgressRing(
+                viewModel = viewModel,
+                duration = effectiveDuration,
+                durationSeconds = song.durationSeconds,
                 isPlaying = isPlaying,
-                onClick = viewModel::togglePlayPause,
-                size = 68.dp,
-                containerColor = accent
+                isLoading = isLoadingStream,
+                accent = accent
             )
             IconButton(onClick = viewModel::skipNext, modifier = Modifier.size(52.dp)) {
                 Icon(
@@ -714,6 +820,7 @@ private fun PlayerDetails(
                     AnimatedDownloadButton(
                         status = downloadStatus,
                         progress = downloadProgress,
+                        resetKey = downloadResetKey,
                         onClick = onDownloadClick
                     )
                     Text(
@@ -879,12 +986,24 @@ private fun AnimatedFavoriteButton(
 private fun AnimatedDownloadButton(
     status: String?,
     progress: Int,
+    resetKey: Int = 0,
     onClick: () -> Unit
 ) {
     val accent = MaterialTheme.colorScheme.primary
     var actionPending by remember(status) { mutableStateOf(false) }
     val transferActive = status == "QUEUED" || status == "DOWNLOADING"
     val showProgress = transferActive || actionPending
+
+    LaunchedEffect(resetKey) {
+        actionPending = false
+    }
+    LaunchedEffect(actionPending, status) {
+        if (actionPending) {
+            delay(2_000)
+            actionPending = false
+        }
+    }
+
     val (icon, tint) = when (status) {
         "COMPLETED", "LOCAL" -> Icons.Default.OfflinePin to accent
         "QUEUED", "DOWNLOADING" -> Icons.Outlined.Download to MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f)
@@ -941,14 +1060,22 @@ fun formatTime(ms: Long): String {
 }
 
 @Composable
-private fun IsolatedPlaybackSlider(
+private fun PlaybackSeekSlider(
     viewModel: PlayerViewModel,
     duration: Long,
-    accent: Color
+    accent: Color,
+    modifier: Modifier = Modifier
 ) {
     val currentPosition by viewModel.currentPosition.collectAsState()
     val song by viewModel.currentSong.collectAsState()
-    PlaybackSeekSlider(currentPosition, duration, song?.id, accent, viewModel::seekTo)
+    PlaybackSeekSlider(
+        currentPosition = currentPosition,
+        duration = duration,
+        mediaId = song?.id,
+        accent = accent,
+        onSeek = viewModel::seekTo,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -1032,12 +1159,14 @@ internal fun PlaybackSeekSlider(
 @Composable
 private fun IsolatedLyricsView(
     viewModel: PlayerViewModel,
-    lyrics: List<com.xploitmusic.app.domain.model.LyricLine>
+    lyrics: List<com.xploitmusic.app.domain.model.LyricLine>,
+    contentColor: Color
 ) {
     val currentPosition by viewModel.currentPosition.collectAsState()
     com.xploitmusic.app.presentation.components.LyricsView(
         lyrics = lyrics,
         currentPosition = currentPosition,
-        onLineClick = viewModel::seekTo
+        onLineClick = viewModel::seekTo,
+        contentColor = contentColor
     )
 }

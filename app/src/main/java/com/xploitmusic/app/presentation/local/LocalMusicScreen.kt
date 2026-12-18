@@ -41,6 +41,7 @@ import com.xploitmusic.app.presentation.components.SongListItem
 @Composable
 fun LocalMusicScreen(
     onSongClick: (Song, List<Song>) -> Unit,
+    playingSongId: String? = null,
     viewModel: LocalMusicViewModel = hiltViewModel()
 ) {
     val localSongs by viewModel.localSongs.collectAsState()
@@ -204,7 +205,8 @@ fun LocalMusicScreen(
                         ) {
                             SongListItem(
                                 song = song,
-                                onClick = { onSongClick(song, localSongs) }
+                                onClick = { onSongClick(song, localSongs) },
+                                isPlaying = song.id == playingSongId
                             )
                         }
                     }

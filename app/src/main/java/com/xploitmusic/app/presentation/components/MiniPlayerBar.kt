@@ -1,6 +1,8 @@
 package com.xploitmusic.app.presentation.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,9 +13,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Favorite
@@ -22,16 +27,24 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.xploitmusic.app.presentation.player.PlayerViewModel
 import com.xploitmusic.app.domain.model.PlaybackState
+import kotlinx.coroutines.launch
 
 /**
  * Persistent mini-player bar shown at the bottom of all screens while a song is active.
@@ -56,8 +69,6 @@ fun MiniPlayerBar(
     val isLoading by viewModel.isLoadingStream.collectAsState()
     val playbackState by viewModel.playbackState.collectAsState()
     val isFavorite by viewModel.isFavorite.collectAsState()
-    val currentPosition by viewModel.currentPosition.collectAsState()
-    val duration by viewModel.duration.collectAsState()
 
     // Only show when there is an active song
     AnimatedVisibility(
@@ -74,16 +85,35 @@ fun MiniPlayerBar(
                 MaterialTheme.colorScheme.surfaceVariant
             )
         )
-        val progress = if (duration > 0L) {
-            (currentPosition.toFloat() / duration).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
+
+        val scope = rememberCoroutineScope()
+        val offsetX = remember { Animatable(0f) }
+        val threshold = with(LocalDensity.current) { 72.dp.toPx() }
 
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp)
+                .graphicsLayer { translationX = offsetX.value }
+                .pointerInput(song.id, threshold) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch { offsetX.snapTo(offsetX.value + dragAmount) }
+                        },
+                        onDragEnd = {
+                            val value = offsetX.value
+                            when {
+                                value <= -threshold -> viewModel.skipNext()
+                                value >= threshold -> viewModel.skipPrevious()
+                            }
+                            scope.launch { offsetX.animateTo(0f, spring()) }
+                        },
+                        onDragCancel = {
+                            scope.launch { offsetX.animateTo(0f, spring()) }
+                        }
+                    )
+                },
             color = MaterialTheme.colorScheme.surfaceVariant,
             shadowElevation = 10.dp,
             tonalElevation = 0.dp,
@@ -103,13 +133,19 @@ fun MiniPlayerBar(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // Album Art
-                    AsyncImage(
-                        model = song.thumbnailUrl,
+                    val context = LocalContext.current
+                    SubcomposeAsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(song.thumbnailUrl)
+                            .crossfade(true)
+                            .build(),
                         contentDescription = "Carátula de ${song.title}",
                         modifier = Modifier
                             .size(52.dp)
                             .clip(MaterialTheme.shapes.extraSmall),
-                        contentScale = ContentScale.Crop
+                        contentScale = ContentScale.Crop,
+                        loading = { CoverPlaceholder() },
+                        error = { CoverPlaceholder(isError = true) }
                     )
 
                     // Song info with marquee for long titles
@@ -195,15 +231,48 @@ fun MiniPlayerBar(
                 }
 
                 // Progress sits at the lower edge, closer to Spotify's compact player.
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surface
-                )
+                MiniPlayerProgress(viewModel = viewModel)
             }
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgress(viewModel: PlayerViewModel) {
+    val currentPosition by viewModel.currentPosition.collectAsState()
+    val duration by viewModel.duration.collectAsState()
+    val progress = if (duration > 0L) {
+        (currentPosition.toFloat() / duration).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp),
+        color = MaterialTheme.colorScheme.primary,
+        trackColor = MaterialTheme.colorScheme.surface
+    )
+}
+
+@Composable
+private fun CoverPlaceholder(isError: Boolean = false) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isError) Icons.Default.ErrorOutline else Icons.Default.MusicNote,
+            contentDescription = null,
+            tint = if (isError) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.size(24.dp)
+        )
     }
 }
