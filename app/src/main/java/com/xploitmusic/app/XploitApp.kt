@@ -62,10 +62,12 @@ class XploitApp : Application(), ImageLoaderFactory, Configuration.Provider {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 playbackLogManager.log("LIFECYCLE", "INFO", "Aplicación pasó a primer plano (FOREGROUND)")
+                playbackLogManager.onAppForegrounded()
             }
 
             override fun onStop(owner: LifecycleOwner) {
                 playbackLogManager.log("LIFECYCLE", "INFO", "Aplicación pasó a segundo plano (BACKGROUND)")
+                playbackLogManager.onAppBackgrounded()
             }
         })
 

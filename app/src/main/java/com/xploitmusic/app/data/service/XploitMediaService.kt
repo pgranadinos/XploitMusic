@@ -17,6 +17,7 @@ import androidx.media3.session.SessionResult
 import com.xploitmusic.app.R
 import com.xploitmusic.app.core.media.toSongOrNull
 import com.xploitmusic.app.core.media.toMediaMetadata
+import com.xploitmusic.app.domain.model.Song
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -39,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -99,6 +101,27 @@ internal fun resumptionPlaceholderItem(saved: SavedPlaybackSession): MediaItem {
         .build()
 }
 
+/**
+ * Elige la sesión que debe re-resolverse cuando llega un Play tras un error.
+ * Prefiere la última sesión guardada si corresponde a la canción actual; si no,
+ * usa el MediaItem que quedó cargado. Sin ninguno de los dos no hay nada que
+ * reanudar.
+ */
+internal fun stalePlaybackSessionFor(
+    saved: SavedPlaybackSession?,
+    currentItem: MediaItem?,
+    currentPositionMs: Long
+): SavedPlaybackSession? {
+    val currentId = currentItem?.mediaId?.takeIf { it.isNotBlank() }
+    val matchingSaved = saved?.takeIf { session ->
+        val savedId = session.songs.getOrNull(session.index)?.id
+        savedId != null && (currentId == null || savedId == currentId)
+    }
+    if (matchingSaved != null) return matchingSaved
+    val song = currentItem?.toSongOrNull() ?: return null
+    return SavedPlaybackSession(listOf(song), 0, currentPositionMs.coerceAtLeast(0L))
+}
+
 internal class PlaybackEndListener(
     private val onPlaybackEnded: () -> Unit
 ) : Player.Listener {
@@ -111,8 +134,10 @@ internal class NotificationForwardingPlayer(
     player: Player,
     private val skipHandler: SkipHandler,
     private val onPendingResumeRequest: (Boolean) -> Boolean,
+    private val onStalePlayRequest: (Boolean) -> Boolean,
     private val onPendingResumePauseRequest: () -> Boolean,
-    private val cancelPendingResumeForNavigation: () -> Unit
+    private val cancelPendingResumeForNavigation: () -> Unit,
+    private val playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
 ) : ForwardingPlayer(player) {
 
     override fun getAvailableCommands(): Player.Commands {
@@ -120,11 +145,18 @@ internal class NotificationForwardingPlayer(
     }
 
     override fun play() {
+        if (!playbackLogManager.consumeAppPlay()) {
+            playbackLogManager.onUserPlay("notificacion-play")
+        }
         if (onPendingResumeRequest(true)) return
+        // Tras un error de red/HTTP el MediaItem conserva la URL caducada.
+        // Pedimos una resolución fresca antes de preparar nada.
+        if (onStalePlayRequest(true)) return
         if (wrappedPlayer.playbackState == Player.STATE_IDLE && wrappedPlayer.mediaItemCount > 0) {
             wrappedPlayer.prepare()
         }
         wrappedPlayer.play()
+        playbackLogManager.onPlaybackStarted()
     }
 
     override fun prepare() {
@@ -133,6 +165,23 @@ internal class NotificationForwardingPlayer(
     }
 
     override fun pause() {
+        val appInitiated = playbackLogManager.consumeAppPause() ||
+            playbackLogManager.isRecentAppPause()
+        if (!appInitiated) {
+            // Una pausa con la app visible no es una acción de notificación o
+            // AVRCP: puede ser el pause interno de playInternal antes de
+            // resolver el stream. No debe bloquear la reanudación por red.
+            if (playbackLogManager.isAppInForeground) {
+                playbackLogManager.log(
+                    "GUARD",
+                    "INFO",
+                    "pause() sin marca de app con la app en primer plano: no se bloquea la reanudación"
+                )
+            } else {
+                playbackLogManager.onExternalPause("notificacion")
+                playbackLogManager.setKeepForegroundForPendingResume(false, "pausa-externa")
+            }
+        }
         if (onPendingResumePauseRequest()) return
         wrappedPlayer.pause()
     }
@@ -142,6 +191,7 @@ internal class NotificationForwardingPlayer(
     }
 
     override fun seekToNext() {
+        playbackLogManager.onUserPlay("notificacion-siguiente")
         if (wrappedPlayer.hasNextMediaItem()) {
             wrappedPlayer.seekToNext()
         } else {
@@ -151,6 +201,7 @@ internal class NotificationForwardingPlayer(
     }
 
     override fun seekToNextMediaItem() {
+        playbackLogManager.onUserPlay("notificacion-siguiente")
         if (wrappedPlayer.hasNextMediaItem()) {
             wrappedPlayer.seekToNextMediaItem()
         } else {
@@ -164,6 +215,7 @@ internal class NotificationForwardingPlayer(
     }
 
     override fun seekToPreviousMediaItem() {
+        playbackLogManager.onUserPlay("notificacion-anterior")
         if (wrappedPlayer.hasPreviousMediaItem()) {
             wrappedPlayer.seekToPreviousMediaItem()
         } else {
@@ -189,6 +241,23 @@ internal fun shouldBeOngoing(
     if (mediaItemCount <= 0) return false
     return true
 }
+
+/**
+ * El servicio reanuda solo cuando la app no tiene UI activa (ViewModel
+ * destruido, p. ej. tras quitarla de recientes) y hay una espera de red
+ * válida. Con la app abierta/visible lo sigue gestionando el ViewModel.
+ */
+internal fun shouldServiceResumePendingPlayback(
+    networkType: String,
+    appInForeground: Boolean,
+    hasPendingNetworkResume: Boolean,
+    autoResumeBlocked: Boolean,
+    routeLost: Boolean
+): Boolean = networkType != "Sin red" &&
+    !appInForeground &&
+    hasPendingNetworkResume &&
+    !autoResumeBlocked &&
+    !routeLost
 
 internal class XploitMediaNotificationProvider(
     private val context: android.content.Context,
@@ -292,6 +361,7 @@ class XploitMediaService : MediaLibraryService() {
     @Inject lateinit var sessionStore: PlaybackSessionStore
     @Inject lateinit var resumptionResolver: PlaybackResumptionResolver
     @Inject lateinit var backgroundPlaybackNavigator: BackgroundPlaybackNavigator
+    @Inject lateinit var upcomingTrackPreloader: UpcomingTrackPreloader
     private var restoreJob: Job? = null
     private var resumeFuture: SettableFuture<MediaSession.MediaItemsWithStartPosition>? = null
     private var resumeJob: Job? = null
@@ -308,6 +378,7 @@ class XploitMediaService : MediaLibraryService() {
         override fun onEvents(player: Player, events: Player.Events) {
             saveSession()
             maybePrefetchNextTrack()
+            upcomingTrackPreloader.onPlaybackChanged(player.currentMediaItem?.mediaId)
             if (showingResumeNotification &&
                 (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_READY)) {
                 showingResumeNotification = false
@@ -391,12 +462,14 @@ class XploitMediaService : MediaLibraryService() {
                 val typeName = deviceTypeToString(device.type)
                 playbackLogManager.log("BLUETOOTH", "INFO", "Audio output device connected: $typeName (${device.productName})")
             }
+            playbackLogManager.onAudioOutputDevicesChanged()
         }
         override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>) {
             removedDevices.forEach { device ->
                 val typeName = deviceTypeToString(device.type)
                 playbackLogManager.log("BLUETOOTH", "WARN", "Audio output device disconnected: $typeName (${device.productName})")
             }
+            playbackLogManager.onAudioOutputDevicesChanged()
         }
     }
 
@@ -442,12 +515,14 @@ class XploitMediaService : MediaLibraryService() {
         }
     }
 
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     override fun onCreate() {
         super.onCreate()
         notificationProvider = XploitMediaNotificationProvider(this) { sessionClosed }
         setMediaNotificationProvider(notificationProvider)
         audioManager = getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
         audioManager.registerAudioDeviceCallback(audioDeviceCallback, null)
+        playbackLogManager.refreshAudioOutput()
 
         queueSyncListener = QueueSyncListener(queueManager, playbackLogManager) { maybePrefetchNextTrack() }
         player.addListener(playbackEndListener)
@@ -473,8 +548,10 @@ class XploitMediaService : MediaLibraryService() {
             player,
             skipHandler,
             ::handlePendingResumeRequest,
+            ::handleStalePlayRequest,
             ::handlePendingResumePauseRequest,
-            ::cancelPendingResumeForNavigation
+            ::cancelPendingResumeForNavigation,
+            playbackLogManager
         )
 
         mediaSession = MediaLibrarySession.Builder(
@@ -499,6 +576,11 @@ class XploitMediaService : MediaLibraryService() {
                     else -> "UNKNOWN ($reason)"
                 }
                 playbackLogManager.log("PAUSA_ORIGEN", "INFO", "playWhenReady=$playWhenReady reason=$reasonName")
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+                    playbackLogManager.onExternalPause("audio-becoming-noisy")
+                    handlePendingResumePauseRequest()
+                    playbackLogManager.setKeepForegroundForPendingResume(false, "audio-becoming-noisy")
+                }
             }
 
             override fun onPlayerErrorChanged(error: androidx.media3.common.PlaybackException?) {
@@ -508,6 +590,10 @@ class XploitMediaService : MediaLibraryService() {
                     code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                     code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
                 if (isNetworkErr && player.playWhenReady) {
+                    // R1: pausa real para detener también los reintentos internos de ExoPlayer.
+                    playbackLogManager.log("PAUSA", "WARN", "origen=servicio-error-red")
+                    player.pause()
+                    playbackLogManager.onNetworkPause()
                     playbackLogManager.setKeepForegroundForPendingResume(true, "service-player-network-error")
                 }
             }
@@ -517,12 +603,73 @@ class XploitMediaService : MediaLibraryService() {
             }
         })
         restoreJob = serviceScope.launch { restoreSession() }
+        // Si la app fue quitada de recientes, el ViewModel ya no existe y su
+        // colector de red no puede reanudar. El servicio toma el relevo.
+        serviceScope.launch {
+            // Mismo margen que el ViewModel: evita reanudar en mitad de un
+            // cambio Wi-Fi -> datos móviles -> Wi-Fi.
+            playbackLogManager.networkEvents
+                .debounce(2500L)
+                .collect { networkType ->
+                    maybeResumePendingPlaybackAfterNetwork(networkType)
+                    if (networkType != "Sin red") {
+                        upcomingTrackPreloader.onNetworkRestored()
+                    }
+                }
+        }
         serviceScope.launch {
             while (true) {
                 delay(5_000L)
                 saveSession()
             }
         }
+    }
+
+    private fun maybeResumePendingPlaybackAfterNetwork(networkType: String) {
+        val blocked = playbackLogManager.isAutoResumeBlocked
+        val routeLost = playbackLogManager.isRouteChangedSinceNetworkPause()
+        if (!shouldServiceResumePendingPlayback(
+                networkType = networkType,
+                appInForeground = playbackLogManager.isAppInForeground,
+                hasPendingNetworkResume = playbackLogManager.hasPendingNetworkResume,
+                autoResumeBlocked = blocked,
+                routeLost = routeLost
+            )
+        ) {
+            if (networkType != "Sin red" && playbackLogManager.hasPendingNetworkResume &&
+                (blocked || routeLost)
+            ) {
+                playbackLogManager.log(
+                    "NETWORK",
+                    "WARN",
+                    "Red restablecida ($networkType) sin ViewModel pero reanudación bloqueada (bloqueo=$blocked, rutaPerdida=$routeLost); play manual"
+                )
+                playbackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-bloqueada-servicio")
+            }
+            return
+        }
+        if (pendingResumeJob?.isActive == true) return
+        playbackLogManager.log(
+            "NETWORK",
+            "WARN",
+            "Red restablecida ($networkType) sin ViewModel: reanudando reproducción pendiente"
+        )
+        // Mismo orden que el play de la notificación: reanudación guardada,
+        // stream fresco si la URL quedó caducada y, si la pista sigue cargada
+        // sin error, play directo.
+        if (handlePendingResumeRequest(playWhenReady = true)) return
+        if (handleStalePlayRequest(playWhenReady = true)) return
+        if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) {
+            player.prepare()
+        }
+        player.play()
+        playbackLogManager.onPlaybackStarted()
+        playbackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-exitosa")
+        playbackLogManager.log(
+            "NETWORK",
+            "INFO",
+            "Red restablecida ($networkType) sin ViewModel: pista cargada reanudada"
+        )
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -570,6 +717,9 @@ class XploitMediaService : MediaLibraryService() {
         val mediaItemCount = session.player.mediaItemCount
         val playbackState = session.player.playbackState
         val playWhenReady = session.player.playWhenReady
+        // La notificación se mantiene visible también durante la espera de
+        // red: es la que mantiene vivo el servicio para poder reconectar y
+        // para que el botón de los audífonos siga funcionando.
         val isOngoing = shouldBeOngoing(
             mediaItemCount = mediaItemCount,
             sessionClosed = sessionClosed,
@@ -620,7 +770,8 @@ class XploitMediaService : MediaLibraryService() {
             return false
         }
         val song = saved.songs.getOrNull(saved.index) ?: return false
-        if (player.currentMediaItem?.mediaId != song.id) {
+        val currentId = player.currentMediaItem?.mediaId
+        if (currentId != null && currentId != song.id) {
             pendingResumption = null
             pendingResumeShouldPlay = false
             return false
@@ -629,39 +780,85 @@ class XploitMediaService : MediaLibraryService() {
         pendingPlayRequested = false
         if (pendingResumeJob?.isActive == true) return true
 
+        pendingResumeJob = serviceScope.launch { resumeSavedSession(saved, song) }
+        return true
+    }
+
+    /**
+     * Play desde la notificación cuando el reproductor quedó en error (URL
+     * caducada, red caída). No se reutiliza el MediaItem viejo: se resuelve un
+     * stream fresco con la última sesión guardada y se respeta el guard.
+     */
+    private fun handleStalePlayRequest(playWhenReady: Boolean): Boolean {
+        if (pendingResumption != null) return false
+        if (player.playerError == null && player.mediaItemCount > 0) return false
+        if (pendingResumeJob?.isActive == true) return true
         pendingResumeJob = serviceScope.launch {
-            try {
-                val resolved = resumptionResolver.resolve(saved)
-                    ?: throw IllegalStateException("No se pudo renovar el audio de ${song.title}")
-                if (player.currentMediaItem?.mediaId != song.id) return@launch
-                playbackLogManager.log("PAUSA_CMD", "INFO", "handlePendingResumeRequest: fijando player.playWhenReady=false")
-                player.playWhenReady = false
-                player.setMediaItem(resolved.item, saved.positionMs)
-                player.prepare()
-                // Begin resolving the next item before this track can finish.
-                // The current track remains paused unless Play was actually requested.
-                if (!skipHandler.hasActiveDelegate()) {
-                    playbackLogManager.log("PREFETCH", "INFO", "Restauración: prefetch iniciado para la siguiente canción")
-                    backgroundPlaybackNavigator.prefetchNextTrack()
-                }
-                if (pendingResumeShouldPlay) player.play() else {
-                    playbackLogManager.log("PAUSA", "WARN", "origen=pendiente-reanudacion-pausa")
-                    player.pause()
-                }
-                pendingResumption = null
-                pendingResumeShouldPlay = false
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                android.util.Log.w("XploitDebug", "Saved playback remains available for retry", error)
-                if (player.currentMediaItem?.mediaId == song.id) {
-                    playbackLogManager.log("PAUSA", "WARN", "origen=pendiente-reanudacion-error")
-                    player.pause()
-                    finishFailedResumption()
-                }
-            }
+            val saved = stalePlaybackSessionFor(
+                saved = resumptionResolver.loadSavedSession(),
+                currentItem = player.currentMediaItem,
+                currentPositionMs = player.currentPosition
+            ) ?: return@launch
+            val song = saved.songs.getOrNull(saved.index) ?: return@launch
+            val currentId = player.currentMediaItem?.mediaId
+            if (currentId != null && currentId != song.id) return@launch
+            playbackLogManager.log(
+                "PAUSA_CMD",
+                "INFO",
+                "play tras error: resolviendo stream fresco para '${song.title}' en ${saved.positionMs}ms"
+            )
+            pendingResumption = saved
+            pendingResumeShouldPlay = playWhenReady
+            pendingPlayRequested = false
+            resumeSavedSession(saved, song)
         }
         return true
+    }
+
+    private suspend fun resumeSavedSession(saved: SavedPlaybackSession, song: Song) {
+        try {
+            val resolved = resumptionResolver.resolve(saved)
+                ?: throw IllegalStateException("No se pudo renovar el audio de ${song.title}")
+            val currentId = player.currentMediaItem?.mediaId
+            if (currentId != null && currentId != song.id) return
+            playbackLogManager.log("PAUSA_CMD", "INFO", "handlePendingResumeRequest: fijando player.playWhenReady=false")
+            player.playWhenReady = false
+            player.setMediaItem(resolved.item, saved.positionMs)
+            player.prepare()
+            // Begin resolving the next item before this track can finish.
+            // The current track remains paused unless Play was actually requested.
+            if (!skipHandler.hasActiveDelegate()) {
+                playbackLogManager.log("PREFETCH", "INFO", "Restauración: prefetch iniciado para la siguiente canción")
+                backgroundPlaybackNavigator.prefetchNextTrack()
+            }
+            if (pendingResumeShouldPlay &&
+                !playbackLogManager.isAutoResumeBlocked &&
+                !playbackLogManager.isRouteChangedSinceNetworkPause()) {
+                playbackLogManager.onPlaybackStarted()
+                player.play()
+                // R4: la espera de red terminó; el servicio puede soltar el FGS.
+                playbackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-exitosa")
+            } else {
+                if (pendingResumeShouldPlay) {
+                    playbackLogManager.log("GUARD", "WARN", "origen=pendiente-reanudacion-bloqueada")
+                    playbackLogManager.setKeepForegroundForPendingResume(false, "pendiente-reanudacion-bloqueada")
+                }
+                playbackLogManager.log("PAUSA", "WARN", "origen=pendiente-reanudacion-pausa")
+                player.pause()
+            }
+            pendingResumption = null
+            pendingResumeShouldPlay = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            android.util.Log.w("XploitDebug", "Saved playback remains available for retry", error)
+            val currentId = player.currentMediaItem?.mediaId
+            if (currentId == null || currentId == song.id) {
+                playbackLogManager.log("PAUSA", "WARN", "origen=pendiente-reanudacion-error")
+                player.pause()
+                finishFailedResumption()
+            }
+        }
     }
 
     private fun handlePendingResumePauseRequest(): Boolean {
@@ -699,20 +896,26 @@ class XploitMediaService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         saveSession()
         playbackLogManager.log("BACKGROUND", "INFO", "XploitMediaService onTaskRemoved() - App removida de recientisimas (playWhenReady=${mediaSession?.player?.playWhenReady})")
+        // Si se quita la app de recientes mientras se espera red y el audio
+        // saldría por el altavoz, no debe reanudarse sola (escenario 1).
+        // Con audífonos/cable se mantiene la reconexión (escenario 4).
+        playbackLogManager.onAppBackgrounded()
         val sessionPlayer = mediaSession?.player
         if (sessionPlayer == null || sessionPlayer.mediaItemCount == 0) {
             stopSelf()
             return
         }
 
-        // Keep the paused media session discoverable for headset/car controls.
-        // MediaSessionService's default task-removed handling stops an idle service.
+        // Mantiene la sesión pausada descubrible para audífonos/auto.
+        // MediaSessionService detendría un servicio idle si llamamos a super,
+        // y entonces el botón de los audífonos dejaría de funcionar.
         if (!sessionPlayer.playWhenReady) return
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         sessionClosed = true
+        playbackLogManager.setKeepForegroundForPendingResume(false, "service_destroyed")
         try {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         } catch (_: Exception) {}

@@ -1,6 +1,8 @@
 package com.xploitmusic.app.data.service
 
 import android.util.Log
+import com.xploitmusic.app.core.playback.PlaybackCacheIndex
+import com.xploitmusic.app.core.playback.TrackCacheWriter
 import com.xploitmusic.app.core.util.PlaybackLogManager
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.provider.resolvePlayableStreamUrl
@@ -47,7 +49,9 @@ class BackgroundPlaybackNavigator @Inject constructor(
     private val getAudioStreamUseCase: GetAudioStreamUseCase,
     private val streamRepository: StreamRepository,
     private val offlineManager: OfflineManager,
-    private val playbackLogManager: PlaybackLogManager
+    private val playbackLogManager: PlaybackLogManager,
+    private val trackCacheWriter: TrackCacheWriter,
+    private val playbackCacheIndex: PlaybackCacheIndex
 ) {
     companion object {
         private const val TAG = "XploitDebug"
@@ -215,6 +219,11 @@ class BackgroundPlaybackNavigator @Inject constructor(
 
     internal suspend fun navigateAutomatically() {
         if (queueManager.repeatMode.value == com.xploitmusic.app.domain.model.RepeatMode.ONE) {
+            if (playbackLogManager.isAutoResumeBlocked || playbackLogManager.isRouteChangedSinceNetworkPause()) {
+                playbackLogManager.log("GUARD", "WARN", "origen=repeat-one-bloqueado")
+                playerRepository.pause()
+                return
+            }
             playerRepository.seekTo(0)
             playerRepository.play()
             return
@@ -271,6 +280,12 @@ class BackgroundPlaybackNavigator @Inject constructor(
                         currentCoroutineContext().ensureActive()
                         playerRepository.prepare(result.url, nextSong)
                         installedIndex = queueManager.currentIndex.value
+                        if (playbackLogManager.isAutoResumeBlocked || playbackLogManager.isRouteChangedSinceNetworkPause()) {
+                            playbackLogManager.log("GUARD", "WARN", "origen=navegacion-bloqueada")
+                            queueManager.skipToIndex(installedIndex)
+                            playerRepository.pause()
+                            return@withLock
+                        }
                         playerRepository.play()
                         try {
                             playerRepository.awaitPlaybackStarted(nextSong.id)
@@ -342,6 +357,12 @@ class BackgroundPlaybackNavigator @Inject constructor(
             currentCoroutineContext().ensureActive()
             playerRepository.prepare(result.url, previousSong)
             installedIndex = queueManager.currentIndex.value
+            if (playbackLogManager.isAutoResumeBlocked || playbackLogManager.isRouteChangedSinceNetworkPause()) {
+                playbackLogManager.log("GUARD", "WARN", "origen=navegacion-anterior-bloqueada")
+                queueManager.skipToIndex(installedIndex)
+                playerRepository.pause()
+                return@withLock
+            }
             playerRepository.play()
             playerRepository.awaitPlaybackStarted(previousSong.id)
             Log.d(TAG, "BackgroundNav: playing previous '${previousSong.title}'")
@@ -427,6 +448,10 @@ class BackgroundPlaybackNavigator @Inject constructor(
     }
 
     private suspend fun resolveSource(song: Song): ResolveResult {
+        // Prefer the preloaded bytes: with no network the prefetch may be
+        // hung, and the cached track can start immediately.
+        cachedSource(song)?.let { return it }
+
         val prefetched = prefetchedSources.remove(song.id)
         if (prefetched != null) {
             try {
@@ -445,6 +470,23 @@ class BackgroundPlaybackNavigator @Inject constructor(
         return resolveSourceUncached(song)
     }
 
+    /**
+     * A fully preloaded track needs no network: the cache holds the whole file
+     * under the stable song key, so the remembered URL is only an identity for
+     * Media3 and is never fetched.
+     */
+    private fun cachedSource(song: Song): ResolveResult.Success? {
+        val fullyCached = try {
+            trackCacheWriter.isFullyCached(song.id)
+        } catch (_: Exception) {
+            false
+        }
+        if (!fullyCached) return null
+        val cachedUrl = playbackCacheIndex.urlFor(song.id)?.takeIf { it.isNotBlank() } ?: return null
+        playbackLogManager.log("PRECARGA", "INFO", "Reproduciendo desde caché sin red: '${song.title}'")
+        return ResolveResult.Success(cachedUrl)
+    }
+
     private suspend fun resolveSourceUncached(song: Song): ResolveResult {
         try {
             offlineManager.getOfflineFilePath(song.id)?.let { return ResolveResult.Success(it) }
@@ -461,6 +503,8 @@ class BackgroundPlaybackNavigator @Inject constructor(
             val url = song.streamUrl?.takeIf { it.isNotBlank() }
             return if (url != null) ResolveResult.Success(url) else ResolveResult.Unplayable("Sin fuente local")
         }
+
+        cachedSource(song)?.let { return it }
 
         return try {
             val result = getAudioStreamUseCase(song.id)

@@ -19,13 +19,33 @@ class NotificationForwardingPlayerTest {
 
     private lateinit var wrappedPlayer: Player
     private lateinit var skipHandler: SkipHandler
+    private lateinit var playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
     private lateinit var forwardingPlayer: NotificationForwardingPlayer
 
     @Before
     fun setUp() {
         wrappedPlayer = mockk(relaxed = true)
         skipHandler = mockk(relaxed = true)
-        forwardingPlayer = NotificationForwardingPlayer(wrappedPlayer, skipHandler, { false }, { false }, {})
+        playbackLogManager = mockk(relaxed = true)
+        forwardingPlayer = NotificationForwardingPlayer(wrappedPlayer, skipHandler, { false }, { false }, { false }, {}, playbackLogManager)
+    }
+
+    @Test
+    fun `notification pause marks an external pause to block auto resume`() {
+        every { playbackLogManager.consumeAppPause() } returns false
+
+        forwardingPlayer.pause()
+
+        io.mockk.verify(exactly = 1) { playbackLogManager.onExternalPause("notificacion") }
+    }
+
+    @Test
+    fun `app initiated pause does not block auto resume`() {
+        every { playbackLogManager.consumeAppPause() } returns true
+
+        forwardingPlayer.pause()
+
+        io.mockk.verify(exactly = 0) { playbackLogManager.onExternalPause(any()) }
     }
 
     @Test
@@ -70,7 +90,19 @@ class NotificationForwardingPlayerTest {
     fun `pending resume request handles play without using stale media item`() {
         every { wrappedPlayer.playbackState } returns Player.STATE_IDLE
         every { wrappedPlayer.mediaItemCount } returns 1
-        forwardingPlayer = NotificationForwardingPlayer(wrappedPlayer, skipHandler, { true }, { false }, {})
+        forwardingPlayer = NotificationForwardingPlayer(wrappedPlayer, skipHandler, { true }, { false }, { false }, {}, playbackLogManager)
+
+        forwardingPlayer.play()
+
+        io.mockk.verify(exactly = 0) { wrappedPlayer.prepare() }
+        io.mockk.verify(exactly = 0) { wrappedPlayer.play() }
+    }
+
+    @Test
+    fun `stale play request resolves fresh stream without preparing old item`() {
+        every { wrappedPlayer.playbackState } returns Player.STATE_IDLE
+        every { wrappedPlayer.mediaItemCount } returns 1
+        forwardingPlayer = NotificationForwardingPlayer(wrappedPlayer, skipHandler, { false }, { true }, { false }, {}, playbackLogManager)
 
         forwardingPlayer.play()
 
@@ -161,6 +193,69 @@ class NotificationForwardingPlayerTest {
 
         verify(exactly = 1) { wrappedPlayer.seekToPreviousMediaItem() }
         verify(exactly = 0) { skipHandler.requestSkipPrevious() }
+    }
+
+    @Test
+    fun `pause from notification marks external pause and releases pending foreground`() {
+        every { playbackLogManager.consumeAppPause() } returns false
+
+        forwardingPlayer.pause()
+
+        verify(exactly = 1) { playbackLogManager.onExternalPause("notificacion") }
+        verify(exactly = 1) { playbackLogManager.setKeepForegroundForPendingResume(false, "pausa-externa") }
+        verify(exactly = 1) { wrappedPlayer.pause() }
+    }
+
+    @Test
+    fun `app initiated pause is not treated as external user pause`() {
+        every { playbackLogManager.consumeAppPause() } returns true
+
+        forwardingPlayer.pause()
+
+        verify(exactly = 0) { playbackLogManager.onExternalPause(any()) }
+        verify(exactly = 0) { playbackLogManager.setKeepForegroundForPendingResume(any(), any()) }
+        verify(exactly = 1) { wrappedPlayer.pause() }
+    }
+
+    @Test
+    fun `second delivery of an app pause does not block network resume`() {
+        every { playbackLogManager.consumeAppPause() } returns false
+        every { playbackLogManager.isRecentAppPause() } returns true
+
+        forwardingPlayer.pause()
+
+        verify(exactly = 0) { playbackLogManager.onExternalPause(any()) }
+        verify(exactly = 1) { wrappedPlayer.pause() }
+    }
+
+    @Test
+    fun `unmarked pause with app in foreground does not block network resume`() {
+        every { playbackLogManager.consumeAppPause() } returns false
+        every { playbackLogManager.isAppInForeground } returns true
+
+        forwardingPlayer.pause()
+
+        verify(exactly = 0) { playbackLogManager.onExternalPause(any()) }
+        verify(exactly = 0) { playbackLogManager.setKeepForegroundForPendingResume(false, "pausa-externa") }
+        verify(exactly = 1) { wrappedPlayer.pause() }
+    }
+
+    @Test
+    fun `play from notification clears the automatic resume guard`() {
+        every { playbackLogManager.consumeAppPlay() } returns false
+
+        forwardingPlayer.play()
+
+        verify(exactly = 1) { playbackLogManager.onUserPlay("notificacion-play") }
+    }
+
+    @Test
+    fun `app initiated play does not clear the automatic resume guard`() {
+        every { playbackLogManager.consumeAppPlay() } returns true
+
+        forwardingPlayer.play()
+
+        verify(exactly = 0) { playbackLogManager.onUserPlay(any()) }
     }
 
     @Test

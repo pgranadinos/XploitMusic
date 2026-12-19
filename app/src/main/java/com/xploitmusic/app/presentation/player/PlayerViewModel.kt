@@ -31,6 +31,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -65,6 +68,8 @@ class PlayerViewModel @Inject constructor(
         private const val TAG = "XploitDebug"
         private const val MAX_CONSECUTIVE_AUTO_SKIPS = 5
         const val MSG_NO_INTERNET = "Sin conexión a internet — la reproducción se reanudará al reconectar."
+        const val MSG_AUDIO_ROUTE_LOST = "Audífonos desconectados — pulsa reproducir para escuchar por el altavoz."
+        const val MSG_RESUME_REQUIRED = "Pulsa reproducir para continuar."
     }
 
     private val _currentSong = MutableStateFlow<Song?>(null)
@@ -127,9 +132,6 @@ class PlayerViewModel @Inject constructor(
     private var pendingResumePositionMs: Long? = null
     private var pendingResumePositionSongId: String? = null
     private var currentSongRetryCount = 0
-    private var reconnectAttemptActive = false
-    private var reconnectJob: Job? = null
-    private val RECONNECT_DELAYS_MS = listOf(5_000L, 10_000L, 20_000L, 30_000L)
 
     private val DNS_RETRY_DELAY_MS = 30_000L
     private val DNS_RETRY_MAX = 15
@@ -165,6 +167,11 @@ class PlayerViewModel @Inject constructor(
             }
             if (playbackLogManager.currentNetworkType.value == "Sin red") {
                 playbackLogManager.log("REINTENTO_RED", "WARN", "Reintento $dnsRetryCount/$DNS_RETRY_MAX omitido por falta de red")
+                return@launch
+            }
+            if (playbackLogManager.isAutoResumeBlocked || playbackLogManager.isRouteChangedSinceNetworkPause()) {
+                dnsRetryJob = null
+                playbackLogManager.log("REINTENTO_RED", "WARN", "Reintento $dnsRetryCount/$DNS_RETRY_MAX bloqueado por intención de usuario o cambio de salida de audio")
                 return@launch
             }
             playbackLogManager.log("REINTENTO_RED", "INFO", "Ejecutando reintento $dnsRetryCount/$DNS_RETRY_MAX para '${song.title}' desde ${savedPosition}ms")
@@ -286,14 +293,14 @@ class PlayerViewModel @Inject constructor(
                 if (songFromPlayer != null && _currentSong.value == null) {
                     Log.d(TAG, "PlayerVM: 🔄 Background sync — restoring '${songFromPlayer.title}' from MediaController")
                     _currentSong.value = songFromPlayer
-                    _playbackState.value = PlaybackState.Playing(songFromPlayer, 0L)
+                    _playbackState.value = restoredPlaybackState(songFromPlayer)
                     _errorMessage.value = null
                 } else if (songFromPlayer != null && _currentSong.value != null
                     && _playbackState.value is PlaybackState.Idle
                     && songFromPlayer.id == _currentSong.value?.id) {
                     // Recover from Idle state if ExoPlayer still has the same song loaded
                     Log.d(TAG, "PlayerVM: 🔄 Recovering from Idle — ExoPlayer still has '${songFromPlayer.title}'")
-                    _playbackState.value = PlaybackState.Playing(songFromPlayer, 0L)
+                    _playbackState.value = restoredPlaybackState(songFromPlayer)
                     _errorMessage.value = null
                 }
                 _sessionChecked.value = true
@@ -313,7 +320,7 @@ class PlayerViewModel @Inject constructor(
                         if (songFromPlayer != null) {
                             Log.d(TAG, "PlayerVM: 🔄 Periodic fallback — found '${songFromPlayer.title}'")
                             _currentSong.value = songFromPlayer
-                            _playbackState.value = PlaybackState.Playing(songFromPlayer, 0L)
+                            _playbackState.value = restoredPlaybackState(songFromPlayer)
                             _errorMessage.value = null
                         }
                         // Only take the first emission
@@ -383,6 +390,8 @@ class PlayerViewModel @Inject constructor(
                 if (playbackLogManager.currentNetworkType.value == "Sin red") {
                     val savedPosition = currentPosition.value
                     playbackLogManager.log("PAUSA", "WARN", "origen=vm-sin-red")
+                    try { playerRepository.pause() } catch (_: Exception) {}
+                    playbackLogManager.onNetworkPause()
                     pendingResumePositionMs = currentSong?.let { getValidSavedPosition(it, savedPosition) }
                     pendingResumePositionSongId = currentSong?.id
                     _errorMessage.value = MSG_NO_INTERNET
@@ -411,6 +420,9 @@ class PlayerViewModel @Inject constructor(
                     val capturedSongId = currentSong.id
                     val savedPosition = currentPosition.value
 
+                    // Marca la espera para que, si la app pasa a segundo plano
+                    // antes del reintento, no se reanude sola.
+                    playbackLogManager.setKeepForegroundForPendingResume(true, "vm-reintento-stream")
                     currentSongRetryCount++
                     pendingResumePositionMs = getValidSavedPosition(currentSong, savedPosition)
                     pendingResumePositionSongId = capturedSongId
@@ -420,8 +432,12 @@ class PlayerViewModel @Inject constructor(
                     Log.w(TAG, "PlayerVM: 🔄 Stream error for '${currentSong.title}' ($codeName). Retrying fetch (attempt $currentSongRetryCount)...")
                     playbackLogManager.log("PLAYBACK", "WARN", "Retrying stream fetch for song '${currentSong.title}' ($capturedSongId) due to error $codeName ($errorMsg) (attempt $currentSongRetryCount)")
 
-                    viewModelScope.launch {
+                    viewModelScope.launch retry@{
                         delay(currentSongRetryCount * 1000L) // Increasing backoff between retries (1s, 2s)
+                        if (playbackLogManager.isAutoResumeBlocked || playbackLogManager.isRouteChangedSinceNetworkPause()) {
+                            playbackLogManager.log("PLAYBACK", "WARN", "Reintento automático bloqueado por intención de usuario o salida de audio")
+                            return@retry
+                        }
                         if (_playGeneration == capturedGen && _currentSong.value?.id == capturedSongId) {
                             playInternal(currentSong, capturedGen, isRetry = true)
                         } else {
@@ -435,6 +451,36 @@ class PlayerViewModel @Inject constructor(
                     triggerAutoSkip()
                 }
             }
+        }
+
+        // Si el reproductor real confirma reproducción (p. ej. play desde la
+        // notificación tras un error), limpia el error y la reanudación
+        // pendiente para que un cambio de red no reinicie la pista.
+        viewModelScope.launch {
+            isPlaying
+                .drop(1)
+                .distinctUntilChanged()
+                .filter { it }
+                .collect {
+                    val song = _currentSong.value ?: return@collect
+                    val state = _playbackState.value
+                    if (pendingResumePositionSongId == song.id && state is PlaybackState.Error) {
+                        pendingResumePositionMs = null
+                        pendingResumePositionSongId = null
+                        _errorMessage.value = null
+                        _playbackState.value = PlaybackState.Playing(song, 0L)
+                        playbackLogManager.log(
+                            "PLAYBACK",
+                            "INFO",
+                            "Reproducción confirmada tras error; se limpia la reanudación pendiente"
+                        )
+                    } else if (state is PlaybackState.Paused) {
+                        // El reproductor real confirma reproducción: promueve el
+                        // estado restaurado en segundo plano para que la UI no
+                        // quede en pausa si el flujo de isPlaying llegó tarde.
+                        _playbackState.value = PlaybackState.Playing(song, 0L)
+                    }
+                }
         }
 
         // Observe network changes with 2.5s debounce window before deciding
@@ -467,21 +513,49 @@ class PlayerViewModel @Inject constructor(
                         if (newNetworkType == "Sin red") {
                             // Offline - network loss handling
                         } else if (isWaitingForNetwork) {
-                            // Only invalidate and re-fetch if in Error or waiting state, strictly checking song match for saved position
-                            reconnectJob?.cancel()
-                            reconnectJob = null
-                            reconnectAttemptActive = false
-                            val savedPosition = if (pendingResumePositionSongId == song.id) (pendingResumePositionMs ?: currentPosition.value) else 0L
-                            val capturedGen = _playGeneration
-                            val capturedSongId = song.id
+                            if (!playbackLogManager.isAppInForeground &&
+                                playbackLogManager.hasPendingNetworkResume
+                            ) {
+                                // En segundo plano la reanudación la gestiona el
+                                // servicio, que sobrevive aunque el ViewModel muera.
+                                playbackLogManager.log(
+                                    "NETWORK",
+                                    "INFO",
+                                    "Red restablecida en segundo plano ($previousNetworkType -> $newNetworkType); reanudación delegada al servicio"
+                                )
+                                previousNetworkType = newNetworkType
+                                return@collect
+                            }
+                            val autoResumeBlocked = playbackLogManager.isAutoResumeBlocked
+                            val routeLost = playbackLogManager.isRouteChangedSinceNetworkPause()
+                            if (autoResumeBlocked || routeLost) {
+                                // R2: no reanudar si el usuario pausó o si la salida
+                                // privada (cable/Bluetooth/USB) desapareció.
+                                pendingResumePositionMs = pendingResumePositionMs ?: currentPosition.value
+                                pendingResumePositionSongId = song.id
+                                val message = if (routeLost) MSG_AUDIO_ROUTE_LOST else MSG_RESUME_REQUIRED
+                                _errorMessage.value = message
+                                _playbackState.value = PlaybackState.Error(message)
+                                playbackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-bloqueada")
+                                playbackLogManager.log(
+                                    "NETWORK",
+                                    "WARN",
+                                    "Red restablecida ($previousNetworkType -> $newNetworkType) pero reanudación automática bloqueada (bloqueo=$autoResumeBlocked, rutaPerdida=$routeLost). Se exige play manual."
+                                )
+                            } else {
+                                // Only invalidate and re-fetch if in Error or waiting state, strictly checking song match for saved position
+                                val savedPosition = if (pendingResumePositionSongId == song.id) (pendingResumePositionMs ?: currentPosition.value) else 0L
+                                val capturedGen = _playGeneration
+                                val capturedSongId = song.id
 
-                            pendingResumePositionMs = getValidSavedPosition(song, savedPosition)
-                            pendingResumePositionSongId = capturedSongId
+                                pendingResumePositionMs = getValidSavedPosition(song, savedPosition)
+                                pendingResumePositionSongId = capturedSongId
 
-                            streamRepository.invalidateStream(capturedSongId)
-                            playbackLogManager.log("NETWORK", "WARN", "Red restablecida ($previousNetworkType -> $newNetworkType). Resolviendo stream fresco para '${song.title}' desde ${savedPosition}ms")
+                                streamRepository.invalidateStream(capturedSongId)
+                                playbackLogManager.log("NETWORK", "WARN", "Red restablecida ($previousNetworkType -> $newNetworkType). Resolviendo stream fresco para '${song.title}' desde ${savedPosition}ms")
 
-                            playInternal(song, capturedGen, isRetry = true)
+                                playInternal(song, capturedGen, isRetry = true)
+                            }
                         } else if (isPlayingOrBuffering) {
                             // Active playback: do NOT invalidate stream or restart playback
                             playbackLogManager.log("NETWORK", "INFO", "Red cambió a $newNetworkType con reproducción activa; se mantiene el buffer")
@@ -578,6 +652,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
+     * Estado que corresponde al reproductor real al restaurar la sesión en
+     * segundo plano: no se anuncia Playing si ExoPlayer está pausado (p. ej.
+     * esperando red o con la salida de audio perdida).
+     */
+    private fun restoredPlaybackState(song: Song): PlaybackState =
+        restoredPlaybackStateFor(song, isPlaying.value)
+
+    /**
      * UNIQUE entry point for UI state changes regarding the current song.
      * Called ONLY when ExoPlayer confirms a transition via mediaItemTransition.
      *
@@ -665,6 +747,7 @@ class PlayerViewModel @Inject constructor(
         val absoluteIndex = queueManager.currentIndex.value + 1 + upNextIndex
         val song = queueManager.jumpAndReorder(absoluteIndex)
         if (song != null) {
+            playbackLogManager.onUserPlay("cola-item")
             val generation = ++_playGeneration
             _autoSkipJob?.cancel()
             _skipJob?.cancel()
@@ -681,6 +764,7 @@ class PlayerViewModel @Inject constructor(
 
     fun playSong(song: Song, playlist: List<Song> = emptyList()) {
         Log.d(TAG, "PlayerVM: playSong called: ${song.title} (id=${song.id}), playlist size=${playlist.size}")
+        playbackLogManager.onUserPlay("seleccion-cancion")
         _autoSkipJob?.cancel()
         _skipJob?.cancel()
         _skipJob = null
@@ -711,6 +795,7 @@ class PlayerViewModel @Inject constructor(
      */
     private fun playHistorySong(song: Song, newCursor: Int) {
         Log.d(TAG, "PlayerVM: playHistorySong cursor=$newCursor → '${song.title}'")
+        playbackLogManager.onUserPlay("historial")
         _autoSkipJob?.cancel()
         _skipJob?.cancel()
         _skipJob = null
@@ -730,6 +815,7 @@ class PlayerViewModel @Inject constructor(
      */
     fun playSingleSong(song: Song) {
         Log.d(TAG, "PlayerVM: playSingleSong called: ${song.title} (id=${song.id})")
+        playbackLogManager.onUserPlay("seleccion-individual")
         _skipJob?.cancel()
         _skipJob = null
         _playInternalJob?.cancel()
@@ -756,9 +842,6 @@ class PlayerViewModel @Inject constructor(
             currentSongRetryCount = 0
             pendingResumePositionMs = null
             pendingResumePositionSongId = null
-            reconnectJob?.cancel()
-            reconnectJob = null
-            reconnectAttemptActive = false
             cancelDnsRetry("nueva_cancion")
             playbackLogManager.setKeepForegroundForPendingResume(false, "nueva_cancion")
         }
@@ -858,6 +941,8 @@ class PlayerViewModel @Inject constructor(
         // ── ONLINE SONG: Pause without auto-skipping if network is completely disconnected ──
         if (playbackLogManager.currentNetworkType.value == "Sin red") {
             playbackLogManager.log("PAUSA", "WARN", "origen=vm-solicitud-sin-red")
+            try { playerRepository.pause() } catch (_: Exception) {}
+            playbackLogManager.onNetworkPause()
             val friendlyMsg = MSG_NO_INTERNET
             val savedPosition = currentPosition.value
             pendingResumePositionMs = getValidSavedPosition(song, savedPosition)
@@ -921,6 +1006,8 @@ class PlayerViewModel @Inject constructor(
                         }
                         playerRepository.play()
                         cancelDnsRetry("exito_reproduccion")
+                        playbackLogManager.onPlaybackStarted()
+                        playbackLogManager.setKeepForegroundForPendingResume(false, "reanudacion-exitosa")
                         _ignoringTransition = false // Allow the real MediaItemTransition through
                         _playbackState.value = PlaybackState.Playing(song, 0L)
                         Log.d(TAG, "PlayerVM: ✅ prepare() + play() — state=PLAYING")
@@ -955,6 +1042,8 @@ class PlayerViewModel @Inject constructor(
 
                     if (isNetworkError) {
                         playbackLogManager.log("PAUSA", "WARN", "origen=vm-red-extraccion")
+                        try { playerRepository.pause() } catch (_: Exception) {}
+                        playbackLogManager.onNetworkPause()
                         val friendlyMsg = MSG_NO_INTERNET
                         val savedPosition = currentPosition.value
                         pendingResumePositionMs = getValidSavedPosition(song, savedPosition)
@@ -990,6 +1079,8 @@ class PlayerViewModel @Inject constructor(
             val isNetExc = e is java.io.IOException || NetworkErrorClassifier.isNetworkError(e, e.message)
             if (isNetExc) {
                 playbackLogManager.log("PAUSA", "WARN", "origen=vm-red-excepcion")
+                try { playerRepository.pause() } catch (_: Exception) {}
+                playbackLogManager.onNetworkPause()
                 val friendlyMsg = MSG_NO_INTERNET
                 val savedPosition = currentPosition.value
                 pendingResumePositionMs = getValidSavedPosition(song, savedPosition)
@@ -1013,40 +1104,6 @@ class PlayerViewModel @Inject constructor(
                 _playbackState.value = PlaybackState.Idle
             }
             Log.d(TAG, "PlayerVM: playInternal complete for '${song.title}', state=${_playbackState.value}")
-        }
-    }
-
-    private fun startReconnect(song: Song, gen: Long, savedPosition: Long) {
-        if (reconnectAttemptActive || reconnectJob?.isActive == true) return
-        reconnectJob?.cancel()
-        reconnectJob = viewModelScope.launch {
-            try {
-                for ((i, delayMs) in RECONNECT_DELAYS_MS.withIndex()) {
-                    delay(delayMs)
-                    val currentMediaId = playerRepository.currentMediaId()
-                    if (_playGeneration != gen || (currentMediaId != null && currentMediaId != song.id) || pendingResumePositionSongId != song.id) {
-                        Log.d(TAG, "PlayerVM: Auto-reconnect cancelled for '${song.title}' due to state change")
-                        return@launch
-                    }
-                    playbackLogManager.log("RECONEXION", "INFO", "Intento ${i + 1}/4 para '${song.title}'")
-                    pendingResumePositionMs = savedPosition
-                    streamRepository.invalidateStream(song.id)
-
-                    reconnectAttemptActive = true
-                    try {
-                        playInternal(song, gen, isRetry = true)
-                    } finally {
-                        reconnectAttemptActive = false
-                    }
-
-                    if (_playbackState.value is PlaybackState.Playing) {
-                        return@launch
-                    }
-                }
-                playbackLogManager.log("RECONEXION", "ERROR", "Sin reconexión tras 4 intentos")
-            } finally {
-                reconnectAttemptActive = false
-            }
         }
     }
 
@@ -1214,19 +1271,15 @@ class PlayerViewModel @Inject constructor(
 
         viewModelScope.launch {
             if (isPlaying.value) {
-                reconnectJob?.cancel()
-                reconnectJob = null
-                reconnectAttemptActive = false
                 pendingResumePositionMs = null
                 pendingResumePositionSongId = null
+                playbackLogManager.onExternalPause("ui-toggle-pausa")
                 playbackLogManager.setKeepForegroundForPendingResume(false, "manual")
                 playerRepository.pause()
             } else {
+                playbackLogManager.onUserPlay("ui-play")
                 if (state is PlaybackState.Error && song != null) {
                     val savedPosition = if (pendingResumePositionSongId == song.id) (pendingResumePositionMs ?: currentPosition.value) else currentPosition.value
-                    reconnectJob?.cancel()
-                    reconnectJob = null
-                    reconnectAttemptActive = false
                     pendingResumePositionMs = if (savedPosition > 1000L) savedPosition else null
                     pendingResumePositionSongId = song.id
                     streamRepository.invalidateStream(song.id)
@@ -1234,16 +1287,10 @@ class PlayerViewModel @Inject constructor(
                     playInternal(song, _playGeneration, isRetry = true)
 
                 } else if (state is PlaybackState.Idle && song != null) {
-                    reconnectJob?.cancel()
-                    reconnectJob = null
-                    reconnectAttemptActive = false
                     pendingResumePositionMs = null
                     pendingResumePositionSongId = null
                     playInternal(song)
                 } else {
-                    reconnectJob?.cancel()
-                    reconnectJob = null
-                    reconnectAttemptActive = false
                     pendingResumePositionMs = null
                     pendingResumePositionSongId = null
                     playerRepository.play()
@@ -1268,6 +1315,7 @@ class PlayerViewModel @Inject constructor(
      */
     fun skipNext() {
         Log.d(TAG, "PlayerVM: User clicked skipNext (cursor=$_historyCursor, historySize=${_historyStack.size})")
+        playbackLogManager.onUserPlay("skip-siguiente")
 
         _skipJob?.cancel()
         _skipJob = viewModelScope.launch {
@@ -1317,6 +1365,7 @@ class PlayerViewModel @Inject constructor(
      */
     fun skipPrevious() {
         Log.d(TAG, "PlayerVM: User clicked skipPrevious (pos=${currentPosition.value}ms, cursor=$_historyCursor)")
+        playbackLogManager.onUserPlay("skip-anterior")
 
         // 1. If played > 3s, seek to 0:00 of current track
         if (currentPosition.value > 3000L) {
@@ -1502,7 +1551,12 @@ class PlayerViewModel @Inject constructor(
 
             // Brief pause so user sees error banner before skip
             delay(1500)
-            
+
+            if (playbackLogManager.isAutoResumeBlocked || playbackLogManager.isRouteChangedSinceNetworkPause()) {
+                playbackLogManager.log("PLAYBACK", "WARN", "Auto-skip bloqueado por intención de usuario o salida de audio")
+                return@launch
+            }
+
             // Advance to next available track using same logic as manual skip
             forceSkipToNext()
         }
@@ -1565,3 +1619,11 @@ class PlayerViewModel @Inject constructor(
         return result
     }
 }
+
+/**
+ * Estado que corresponde al reproductor real al restaurar la sesión: nunca
+ * anunciar Playing si ExoPlayer está pausado (p. ej. esperando red o con la
+ * salida de audio perdida).
+ */
+internal fun restoredPlaybackStateFor(song: Song, isPlaying: Boolean): PlaybackState =
+    if (isPlaying) PlaybackState.Playing(song, 0L) else PlaybackState.Paused(song, 0L)

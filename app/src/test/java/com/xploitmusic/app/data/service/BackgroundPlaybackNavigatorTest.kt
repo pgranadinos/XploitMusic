@@ -1,5 +1,7 @@
 package com.xploitmusic.app.data.service
 
+import com.xploitmusic.app.core.playback.PlaybackCacheIndex
+import com.xploitmusic.app.core.playback.TrackCacheWriter
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.data.repository.QueueManagerImpl
@@ -43,6 +45,8 @@ class BackgroundPlaybackNavigatorTest {
     private lateinit var offlineManager: OfflineManager
     private lateinit var queueManager: QueueManagerImpl
     private lateinit var mockLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
+    private lateinit var trackCacheWriter: TrackCacheWriter
+    private lateinit var cacheIndex: PlaybackCacheIndex
     private lateinit var navigator: BackgroundPlaybackNavigator
 
     private fun song(id: String) = Song(id, "Song $id", "Artist", "", 180L)
@@ -59,6 +63,9 @@ class BackgroundPlaybackNavigatorTest {
         offlineManager = mockk()
         queueManager = QueueManagerImpl()
         mockLogManager = mockk(relaxed = true)
+        trackCacheWriter = mockk(relaxed = true)
+        cacheIndex = PlaybackCacheIndex()
+        every { trackCacheWriter.isFullyCached(any()) } returns false
         navigator = BackgroundPlaybackNavigator(
             playerRepository,
             queueManager,
@@ -66,7 +73,9 @@ class BackgroundPlaybackNavigatorTest {
             getAudioStream,
             streamRepository,
             offlineManager,
-            mockLogManager
+            mockLogManager,
+            trackCacheWriter,
+            cacheIndex
         )
         coEvery { offlineManager.getOfflineFilePath(any()) } returns null
     }
@@ -408,5 +417,22 @@ class BackgroundPlaybackNavigatorTest {
 
         coVerify(exactly = 0) { streamRepository.getAlternativeStream(any()) }
         coVerify(exactly = 0) { playerRepository.prepare(any(), second) }
+    }
+
+    @Test
+    fun `la siguiente precargada suena sin red y sin resolver el stream`() = runTest {
+        val first = song("1")
+        val second = song("2")
+        queueManager.setQueue(listOf(first, second), 0)
+        every { trackCacheWriter.isFullyCached("2") } returns true
+        cacheIndex.record("2", "https://stream.example/audio?id=viejo")
+        coEvery { getAudioStream("2") } returns Resource.Error("Sin conexión a internet")
+
+        navigator.navigateNext()
+
+        assertThat(queueManager.currentTrack.value).isEqualTo(second)
+        coVerify(exactly = 0) { getAudioStream("2") }
+        coVerify(exactly = 1) { playerRepository.prepare("https://stream.example/audio?id=viejo", second) }
+        coVerify(exactly = 1) { playerRepository.play() }
     }
 }
