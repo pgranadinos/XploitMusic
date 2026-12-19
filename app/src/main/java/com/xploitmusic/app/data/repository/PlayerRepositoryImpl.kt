@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.common.C
 import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
@@ -432,6 +433,43 @@ class PlayerRepositoryImpl @Inject constructor(
                     codeName = error.errorCodeName,
                     message = msg
                 )
+                if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+                    val mediaItem = controller?.currentMediaItem
+                    val songId = mediaItem?.mediaId
+                    val uri = mediaItem?.localConfiguration?.uri
+                    val host = uri?.host ?: "no disponible"
+                    val urlEnIndiceCache = songId != null && uri != null &&
+                        playbackCacheIndex.urlFor(songId) == uri.toString()
+
+                    var cause: Throwable? = error.cause
+                    var invalidResponse: HttpDataSource.InvalidResponseCodeException? = null
+                    var rootCause: Throwable? = null
+                    while (cause != null) {
+                        rootCause = cause
+                        if (invalidResponse == null &&
+                            cause is HttpDataSource.InvalidResponseCodeException
+                        ) {
+                            invalidResponse = cause
+                        }
+                        cause = cause.cause
+                    }
+
+                    val httpCode = invalidResponse
+                        ?.let { "http=${it.responseCode}" }
+                        ?: "no disponible"
+                    val causeSuffix = if (invalidResponse == null) {
+                        " causa=${(rootCause ?: error).javaClass.name}"
+                    } else {
+                        ""
+                    }
+                    playbackLogManager.log(
+                        "DIAG_HTTP",
+                        "WARN",
+                        "[DIAG_HTTP] songId=$songId host=$host " +
+                            "httpCode=$httpCode " +
+                            "urlEnIndiceCache=$urlEnIndiceCache$causeSuffix"
+                    )
+                }
                 Log.e(TAG, "PlayerRepo: onPlayerError — code=${error.errorCode} (${error.errorCodeName}), msg=$msg", error)
                 playbackLogManager.log("PLAYER_REPO", "ERROR", "Error recibido en repositorio: code=${error.errorCode} (${error.errorCodeName})")
                 trySend(playerErrorObj)
