@@ -468,6 +468,37 @@ class XploitMediaService : MediaLibraryService() {
         player.addListener(favoriteStateListener)
         player.addListener(playerErrorListener)
         playbackLogManager.log("BACKGROUND", "INFO", "XploitMediaService onCreate() - Foreground media service initialized")
+        playbackLogManager.log(
+            "DIAG_SERVICIO",
+            "INFO",
+            "[DIAG_SERVICIO] onCreate timestamp=${System.currentTimeMillis()}"
+        )
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val activityManager =
+                getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val exits = activityManager.getHistoricalProcessExitReasons(packageName, 0, 3)
+            if (exits.isEmpty()) {
+                playbackLogManager.log(
+                    "DIAG_SERVICIO",
+                    "INFO",
+                    "[DIAG_SERVICIO] sin salidas históricas del proceso"
+                )
+            } else {
+                exits.forEachIndexed { index, info ->
+                    if (info == null) return@forEachIndexed
+                    val timestamp = java.text.SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm:ss",
+                        java.util.Locale.US
+                    ).format(java.util.Date(info.timestamp))
+                    playbackLogManager.log(
+                        "DIAG_SERVICIO",
+                        "INFO",
+                        "[DIAG_SERVICIO] exit[$index] reason=${info.reason} " +
+                            "description=${info.description ?: "sin descripción"} timestamp=$timestamp"
+                    )
+                }
+            }
+        }
 
         // Deep-link PendingIntent: opens MainActivity → PlayerScreen via Compose NavHost
         val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("app://xploitmusic/player")).apply {
@@ -732,6 +763,12 @@ class XploitMediaService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         saveSession()
         playbackLogManager.log("BACKGROUND", "INFO", "XploitMediaService onTaskRemoved() - App removida de recientisimas (playWhenReady=${mediaSession?.player?.playWhenReady})")
+        playbackLogManager.log(
+            "DIAG_SERVICIO",
+            "INFO",
+            "[DIAG_SERVICIO] onTaskRemoved timestamp=${System.currentTimeMillis()} " +
+                "playWhenReady=${mediaSession?.player?.playWhenReady}"
+        )
         val sessionPlayer = mediaSession?.player
         if (sessionPlayer == null || sessionPlayer.mediaItemCount == 0) {
             stopSelf()
@@ -750,6 +787,11 @@ class XploitMediaService : MediaLibraryService() {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         } catch (_: Exception) {}
         playbackLogManager.log("BACKGROUND", "INFO", "XploitMediaService onDestroy()")
+        playbackLogManager.log(
+            "DIAG_SERVICIO",
+            "INFO",
+            "[DIAG_SERVICIO] onDestroy timestamp=${System.currentTimeMillis()}"
+        )
 
         resumeFuture?.cancel(false)
         saveSession()

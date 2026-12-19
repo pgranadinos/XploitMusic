@@ -89,6 +89,7 @@ class PlayerViewModel @Inject constructor(
     private val _currentSong = MutableStateFlow<Song?>(null)
     val currentSong = _currentSong.asStateFlow()
     private var activeStreamSong: Song? = null
+    private var lastResolvedStreamHost: String? = null
 
     // Señales de comportamiento (S2/S3): estado por reproducción.
     private var seekDuringPlay = false
@@ -492,6 +493,16 @@ class PlayerViewModel @Inject constructor(
                     "DEBUG_DIAGNOSTIC | code=$code ($codeName) | msg='$errorMsg' | songId=${currentSong?.id} | retryCount=$currentSongRetryCount | gen=$_playGeneration | isRetryable=$isRetryableCode"
                 )
 
+                if (code == androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+                    playbackLogManager.log(
+                        "DIAG_HTTP",
+                        "WARN",
+                        "[DIAG_HTTP] songId=${currentSong?.id} retryCount=$currentSongRetryCount " +
+                            "httpCode=$code ($codeName) host=${lastResolvedStreamHost ?: "no disponible"} " +
+                            "pistaCompletamenteCacheada=${currentSong?.let { isFullyCached(it.id) } ?: false}"
+                    )
+                }
+
                 if (currentSong != null && currentSongRetryCount < 2 && isRetryableCode) {
                     val capturedGen = _playGeneration
                     val capturedSongId = currentSong.id
@@ -518,6 +529,14 @@ class PlayerViewModel @Inject constructor(
                     val friendlyMsg = makeFriendlyError(errorMsg)
                     _errorMessage.value = friendlyMsg
                     _playbackState.value = PlaybackState.Error(friendlyMsg)
+                    currentSong?.let { skipped ->
+                        playbackLogManager.log(
+                            "DIAG_SKIP",
+                            "WARN",
+                            "[DIAG_SKIP] songId=${skipped.id} retryCount=$currentSongRetryCount " +
+                                "motivo=reintentos_agotados code=$code ($codeName)"
+                        )
+                    }
                     triggerAutoSkip()
                 }
             }
@@ -1880,6 +1899,7 @@ class PlayerViewModel @Inject constructor(
 
     // --- Helper function for Retry logic (Step 7) ---
     private suspend fun getStreamUrl(song: Song): Resource<String> {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         var result = getAudioStreamUseCase(song.id)
 
         // Contenido restringido por edad: reintentar no sirve, ningún cliente
@@ -1898,9 +1918,12 @@ class PlayerViewModel @Inject constructor(
             }
             if (!alternative.isNullOrBlank()) {
                 Log.d(TAG, "PlayerVM: ✅ Versión alternativa encontrada para '${song.title}'")
-                return Resource.Success(alternative)
+                val alternativeResult = Resource.Success(alternative)
+                logStreamResolution(song, alternativeResult, startedAt)
+                return alternativeResult
             }
             Log.w(TAG, "PlayerVM: ❌ Sin versión alternativa para '${song.title}'")
+            logStreamResolution(song, result, startedAt)
             return result
         }
 
@@ -1910,6 +1933,7 @@ class PlayerViewModel @Inject constructor(
             result = getAudioStreamUseCase(song.id)
         }
 
+        logStreamResolution(song, result, startedAt)
         return result
     }
 
@@ -1976,6 +2000,38 @@ class PlayerViewModel @Inject constructor(
             return emptyList()
         }
         return listOf(match)
+    }
+
+    private fun logStreamResolution(
+        song: Song,
+        result: Resource<String>,
+        startedAt: Long
+    ) {
+        val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedAt
+        val url = (result as? Resource.Success)?.data
+        val uri = url?.let { android.net.Uri.parse(it) }
+        val host = uri?.host ?: "no disponible"
+        lastResolvedStreamHost = host
+        val expireText = uri?.getQueryParameter("expire")
+            ?.toLongOrNull()
+            ?.let { epochSeconds ->
+                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(java.util.Date(epochSeconds * 1000L))
+            } ?: "no disponible"
+        val origin = if (url != null &&
+            url == playbackCacheIndex.urlFor(song.id) &&
+            isFullyCached(song.id)
+        ) {
+            "CACHE"
+        } else {
+            "RED"
+        }
+        playbackLogManager.log(
+            "DIAG_STREAM",
+            if (result is Resource.Success) "INFO" else "WARN",
+            "[DIAG_STREAM] songId=${song.id} origen=$origin duracionMs=$elapsedMs " +
+                "host=$host expire=$expireText"
+        )
     }
 }
 
