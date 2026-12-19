@@ -31,3 +31,7 @@ google-services.json
 # Copias de seguridad
 *.bak
 *.exe
+# Regla 16: no publicar en repo público
+AGENTS.md
+docs/
+*.pdf
