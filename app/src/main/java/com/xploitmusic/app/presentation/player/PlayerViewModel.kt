@@ -88,6 +88,8 @@ class PlayerViewModel @Inject constructor(
 
     private val _currentSong = MutableStateFlow<Song?>(null)
     val currentSong = _currentSong.asStateFlow()
+    private val _skippedTrackNotice = MutableStateFlow<String?>(null)
+    val skippedTrackNotice: StateFlow<String?> = _skippedTrackNotice.asStateFlow()
     private var activeStreamSong: Song? = null
     private var lastResolvedStreamHost: String? = null
 
@@ -536,6 +538,11 @@ class PlayerViewModel @Inject constructor(
                             "[DIAG_SKIP] songId=${skipped.id} retryCount=$currentSongRetryCount " +
                                 "motivo=reintentos_agotados code=$code ($codeName)"
                         )
+                    }
+                    if (currentSong != null && isRetryableCode &&
+                        currentSongRetryCount >= 2 && queueManager.hasNext()
+                    ) {
+                        _skippedTrackNotice.value = currentSong.title
                     }
                     triggerAutoSkip()
                 }
@@ -1847,6 +1854,10 @@ class PlayerViewModel @Inject constructor(
 
     fun clearError() {
         _errorMessage.value = null
+    }
+
+    fun consumeSkippedTrackNotice() {
+        _skippedTrackNotice.value = null
     }
 
     // --- Automatic Error Skipping State (Step 7) ---

@@ -129,6 +129,18 @@ fun XploitAppNavigation(
     val currentSong by playerViewModel.currentSong.collectAsState()
     val isPlaying by playerViewModel.isPlaying.collectAsState()
     val playingSongId = currentSong?.id?.takeIf { isPlaying }
+    val skippedTrackNotice by playerViewModel.skippedTrackNotice.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(skippedTrackNotice) {
+        val title = skippedTrackNotice ?: return@LaunchedEffect
+        playerViewModel.consumeSkippedTrackNotice()
+        snackbarHostState.currentSnackbarData?.dismiss()
+        snackbarHostState.showSnackbar(
+            message = "No se pudo reproducir «$title», se pasó a la siguiente",
+            duration = SnackbarDuration.Short
+        )
+    }
 
     // If launched from notification/deep link, navigate to player immediately
     // CRITICAL: Reset the trigger after navigating to prevent infinite re-navigation
@@ -166,6 +178,7 @@ fun XploitAppNavigation(
         containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             // Hide the entire bottom bar area when the full player is open
             AnimatedVisibility(
