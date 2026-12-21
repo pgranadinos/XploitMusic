@@ -1,10 +1,7 @@
 package com.xploitmusic.app.core.util
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
-import androidx.core.content.FileProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -93,6 +90,12 @@ class PlaybackLogManager @Inject constructor(
 
     private val rotatedLogFile: File
         get() = File(logDir, ROTATED_LOG_FILE_NAME)
+
+    /** Ruta de solo lectura del log de sesión actual, para exportarlo. */
+    fun currentLogFile(): File = logFile
+
+    /** Ruta de solo lectura del log rotado, para exportarlo junto al actual. */
+    fun rotatedLogFile(): File = rotatedLogFile
 
     fun logSessionHeader(
         versionName: String,
@@ -322,21 +325,6 @@ class PlaybackLogManager @Inject constructor(
             }.distinct().joinToString(", ").ifBlank { "Altavoz" }
 
             log("AUDIO_OUTPUT", "INFO", "Salida de audio al iniciar canción: $routeStr")
-        }
-    }
-
-    fun getShareIntent(): Intent? {
-        val file = logFile
-        if (!file.exists() || file.length() == 0L) return null
-
-        val authority = "${context.packageName}.fileprovider"
-        val contentUri: Uri = FileProvider.getUriForFile(context, authority, file)
-
-        return Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Bitácora de Diagnóstico XploitMusic")
-            putExtra(Intent.EXTRA_STREAM, contentUri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 }

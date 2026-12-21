@@ -43,7 +43,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
+import android.widget.Toast
 import com.xploitmusic.app.BuildConfig
 import com.xploitmusic.app.presentation.components.ScreenHeader
 
@@ -68,6 +70,46 @@ fun SettingsScreen(
     var showClearDownloadsDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    val sessionLogExport by viewModel.sessionLogExport.collectAsState()
+    LaunchedEffect(sessionLogExport) {
+        when (val result = sessionLogExport) {
+            is SessionLogExportResult.Ready -> {
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    result.file
+                )
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                    putExtra(android.content.Intent.EXTRA_SUBJECT, "Log de sesión XploitMusic")
+                    clipData = android.content.ClipData.newRawUri("Log de sesión", uri)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(
+                    android.content.Intent.createChooser(send, "Exportar log de sesión")
+                )
+                viewModel.consumeSessionLogExport()
+            }
+            SessionLogExportResult.Empty -> {
+                Toast.makeText(
+                    context,
+                    "No hay log de sesión para exportar",
+                    Toast.LENGTH_SHORT
+                ).show()
+                viewModel.consumeSessionLogExport()
+            }
+            SessionLogExportResult.Failed -> {
+                Toast.makeText(
+                    context,
+                    "No se pudo preparar el log para exportar",
+                    Toast.LENGTH_SHORT
+                ).show()
+                viewModel.consumeSessionLogExport()
+            }
+            null -> Unit
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -443,19 +485,6 @@ fun SettingsScreen(
                                     Text("Ver", fontSize = 12.sp)
                                 }
 
-                                Button(
-                                    onClick = {
-                                        val shareIntent = viewModel.getShareLogIntent()
-                                        if (shareIntent != null) {
-                                            context.startActivity(android.content.Intent.createChooser(shareIntent, "Compartir Bitácora"))
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Compartir", fontSize = 12.sp)
-                                }
                             }
 
                             Row(
@@ -482,6 +511,15 @@ fun SettingsScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Borrar log", fontSize = 11.sp)
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = { viewModel.exportSessionLog(context.cacheDir) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Share, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Exportar log de sesión", fontSize = 12.sp)
                             }
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

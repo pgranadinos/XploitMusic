@@ -1,10 +1,10 @@
 package com.xploitmusic.app.presentation.settings
 
-import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xploitmusic.app.core.theme.AppTheme
 import com.xploitmusic.app.core.util.PlaybackLogManager
+import com.xploitmusic.app.core.util.SessionLogExporter
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.domain.repository.DownloadStorageSettings
 import com.xploitmusic.app.domain.repository.QueueManager
@@ -12,6 +12,7 @@ import com.xploitmusic.app.domain.repository.ShareMode
 import com.xploitmusic.app.domain.repository.ShareSettings
 import com.xploitmusic.app.domain.repository.ThemeSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +20,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import javax.inject.Inject
+
+sealed interface SessionLogExportResult {
+    data class Ready(val file: File) : SessionLogExportResult
+    data object Empty : SessionLogExportResult
+    data object Failed : SessionLogExportResult
+}
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
@@ -92,8 +100,32 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun getShareLogIntent(): Intent? {
-        return playbackLogManager.getShareIntent()
+    private val _sessionLogExport = MutableStateFlow<SessionLogExportResult?>(null)
+    val sessionLogExport: StateFlow<SessionLogExportResult?> = _sessionLogExport.asStateFlow()
+
+    fun exportSessionLog(cacheDir: File) {
+        if (_sessionLogExport.value != null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = playbackLogManager.currentLogFile()
+            val rotated = playbackLogManager.rotatedLogFile()
+            val result = if (SessionLogExporter.isEmptyLog(current) &&
+                SessionLogExporter.isEmptyLog(rotated)
+            ) {
+                SessionLogExportResult.Empty
+            } else {
+                SessionLogExporter.copyToShareCache(
+                    cacheDir = cacheDir,
+                    currentLog = current,
+                    rotatedLog = rotated
+                )?.let(SessionLogExportResult::Ready)
+                    ?: SessionLogExportResult.Failed
+            }
+            _sessionLogExport.value = result
+        }
+    }
+
+    fun consumeSessionLogExport() {
+        _sessionLogExport.value = null
     }
 
     private fun formatStorageSize(bytes: Long): String {
