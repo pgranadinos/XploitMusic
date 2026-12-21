@@ -28,4 +28,8 @@ class PlaybackCacheIndex @Inject constructor() {
     }
 
     fun urlFor(songId: String): String? = urls[songId]
+
+    fun remove(songId: String) {
+        urls.remove(songId)
+    }
 }

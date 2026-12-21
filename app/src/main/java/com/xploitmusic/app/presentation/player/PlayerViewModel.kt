@@ -250,6 +250,7 @@ class PlayerViewModel @Inject constructor(
     // Generation counter: increments on every new playInternal start.
     // Stale HTTP completions check this to avoid overwriting state.
     @Volatile private var _playGeneration: Long = 0L
+    private var retried403For: Pair<String, Long>? = null
 
     // Flag to ignore transitions caused by our own prepare() calls
     private var _ignoringTransition = false
@@ -1085,6 +1086,7 @@ class PlayerViewModel @Inject constructor(
                         cancelDnsRetry("exito_reproduccion")
                         _ignoringTransition = false // Allow the real MediaItemTransition through
                         _playbackState.value = PlaybackState.Playing(song, 0L)
+                        retried403For = null
                         Log.d(TAG, "PlayerVM: ✅ prepare() + play() — state=PLAYING")
                         _errorMessage.value = null
                         analyticsLogger.logPlaySuccess(song.id, 0L)
@@ -1149,6 +1151,32 @@ class PlayerViewModel @Inject constructor(
             }
             Log.e(TAG, "PlayerVM: ❌ Exception in stream fetch: ${e.javaClass.simpleName}: ${e.message}", e)
             _ignoringTransition = false
+
+            if (isHttp403(e)) {
+                if (_playGeneration != generation) return
+                val key = song.id to generation
+                if (retried403For != key) {
+                    retried403For = key
+                    playbackCacheIndex.remove(song.id)
+                    streamRepository.invalidateStream(song.id)
+                    playbackLogManager.log("PAUSA", "WARN", "origen=vm-reintento-403")
+                    playInternal(song, generation, isRetry = true)
+                    return
+                }
+                retried403For = null
+                if (queueManager.hasNext()) {
+                    _skippedTrackNotice.value = song.title
+                    triggerAutoSkip()
+                } else {
+                    val friendlyMsg = makeFriendlyError(e.message ?: "Error al cargar audio")
+                    _errorMessage.value = friendlyMsg
+                    _playbackState.value = PlaybackState.Error(friendlyMsg)
+                    playbackLogManager.log("PAUSA", "WARN", "origen=vm-fallo-stream-403")
+                    analyticsLogger.logPlayError(song.id, e.message ?: "Exception stream 403", 0L)
+                }
+                return
+            }
+
             val isNetExc = e is java.io.IOException || NetworkErrorClassifier.isNetworkError(e, e.message)
             if (isNetExc) {
                 playbackLogManager.log("PAUSA", "WARN", "origen=vm-red-excepcion")
@@ -1870,6 +1898,19 @@ class PlayerViewModel @Inject constructor(
 
     fun consumeSkippedTrackNotice() {
         _skippedTrackNotice.value = null
+    }
+
+    private fun isHttp403(error: Throwable?): Boolean {
+        var cause = error
+        while (cause != null) {
+            if (cause is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException &&
+                cause.responseCode == 403
+            ) {
+                return true
+            }
+            cause = cause.cause
+        }
+        return false
     }
 
     // --- Automatic Error Skipping State (Step 7) ---

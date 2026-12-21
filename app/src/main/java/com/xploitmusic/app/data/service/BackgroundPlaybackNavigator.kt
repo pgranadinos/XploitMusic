@@ -17,6 +17,7 @@ import com.xploitmusic.app.domain.repository.StreamRepository
 import com.xploitmusic.app.domain.recommendation.SongRecommendationSelector
 import com.xploitmusic.app.domain.usecase.GetAudioStreamUseCase
 import com.xploitmusic.app.presentation.player.NetworkErrorClassifier
+import com.xploitmusic.app.presentation.player.StreamFailureKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +42,25 @@ internal sealed class ResolveResult {
     data class Unplayable(val reason: String) : ResolveResult()
     data class NetworkError(val cause: Throwable?, val message: String) : ResolveResult()
 }
+
+internal fun failureToResolveResult(error: Throwable, message: String?): ResolveResult =
+    when (NetworkErrorClassifier.classifyStreamFailure(error, message)) {
+        StreamFailureKind.HTTP_403 ->
+            ResolveResult.NetworkError(error, message ?: "Error de stream 403")
+        StreamFailureKind.NETWORK ->
+            ResolveResult.NetworkError(error, message ?: "Error de red")
+        StreamFailureKind.OTHER ->
+            ResolveResult.Unplayable(message ?: "Error al obtener audio")
+    }
+
+internal fun networkFailureOrigin(error: Throwable): String =
+    if (NetworkErrorClassifier.classifyStreamFailure(error, error.message) ==
+        StreamFailureKind.HTTP_403
+    ) {
+        "origen=fallo-stream-403"
+    } else {
+        "origen=fallo-red-resolver"
+    }
 
 /** Handles notification navigation after the UI lifecycle has ended. */
 @Singleton
@@ -261,9 +281,20 @@ class BackgroundPlaybackNavigator @Inject constructor(
 
             when (result) {
                 is ResolveResult.NetworkError -> {
-                    playbackLogManager.log("PAUSA", "WARN", "origen=fallo-red-resolver")
+                    val origin = result.cause
+                        ?.let { networkFailureOrigin(it) }
+                        ?: "origen=fallo-red-resolver"
+                    playbackLogManager.log("PAUSA", "WARN", origin)
                     playerRepository.pause()
-                    playbackLogManager.log("NAVEGACION", "ERROR", "Sin red para cargar '${nextSong.title}'")
+                    playbackLogManager.log(
+                        "NAVEGACION",
+                        "ERROR",
+                        if (origin == "origen=fallo-stream-403") {
+                            "Fallo de stream (403) para '${nextSong.title}'"
+                        } else {
+                            "Sin red para cargar '${nextSong.title}'"
+                        }
+                    )
                     queueManager.skipToIndex(installedIndex)
                     return@withLock
                 }
@@ -313,10 +344,26 @@ class BackgroundPlaybackNavigator @Inject constructor(
                             playbackLogManager.log("PAUSA", "WARN", "origen=omitida-cambio-de-cancion")
                             return@withLock
                         }
-                        if (NetworkErrorClassifier.isNetworkError(error, error.message)) {
-                            playbackLogManager.log("PAUSA", "WARN", "origen=fallo-red-reproducir")
-                            playerRepository.pause()
-                            playbackLogManager.log("NAVEGACION", "ERROR", "Sin red para cargar '${nextSong.title}'")
+                        val failureKind =
+                            NetworkErrorClassifier.classifyStreamFailure(error, error.message)
+                        if (failureKind != StreamFailureKind.OTHER) {
+                            if (failureKind == StreamFailureKind.HTTP_403) {
+                                playbackLogManager.log("PAUSA", "WARN", "origen=fallo-stream-403")
+                                playerRepository.pause()
+                                playbackLogManager.log(
+                                    "NAVEGACION",
+                                    "ERROR",
+                                    "Fallo de stream (403) para '${nextSong.title}'"
+                                )
+                            } else {
+                                playbackLogManager.log("PAUSA", "WARN", "origen=fallo-red-reproducir")
+                                playerRepository.pause()
+                                playbackLogManager.log(
+                                    "NAVEGACION",
+                                    "ERROR",
+                                    "Sin red para cargar '${nextSong.title}'"
+                                )
+                            }
                             queueManager.skipToIndex(installedIndex)
                             return@withLock
                         } else {
@@ -544,11 +591,7 @@ class BackgroundPlaybackNavigator @Inject constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (NetworkErrorClassifier.isNetworkError(error, error.message)) {
-                ResolveResult.NetworkError(error, error.message ?: "Error de red")
-            } else {
-                ResolveResult.Unplayable(error.message ?: "Error al obtener audio")
-            }
+            failureToResolveResult(error, error.message)
         }
     }
 }
