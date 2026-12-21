@@ -35,6 +35,7 @@ import androidx.navigation.compose.rememberNavController
 import com.xploitmusic.app.core.theme.XploitMusicTheme
 import com.xploitmusic.app.presentation.components.MiniPlayerBar
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -131,15 +132,18 @@ fun XploitAppNavigation(
     val playingSongId = currentSong?.id?.takeIf { isPlaying }
     val skippedTrackNotice by playerViewModel.skippedTrackNotice.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
 
     LaunchedEffect(skippedTrackNotice) {
         val title = skippedTrackNotice ?: return@LaunchedEffect
         playerViewModel.consumeSkippedTrackNotice()
-        snackbarHostState.currentSnackbarData?.dismiss()
-        snackbarHostState.showSnackbar(
-            message = "No se pudo reproducir «$title», se pasó a la siguiente",
-            duration = SnackbarDuration.Short
-        )
+        snackbarScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = "No se pudo reproducir «$title», se pasó a la siguiente",
+                duration = SnackbarDuration.Short
+            )
+        }
     }
 
     // If launched from notification/deep link, navigate to player immediately
