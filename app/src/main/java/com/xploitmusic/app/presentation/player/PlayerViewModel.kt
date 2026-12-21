@@ -401,6 +401,18 @@ class PlayerViewModel @Inject constructor(
                     return@collect
                 }
 
+                playbackLogManager.log(
+                    "TRANSITION",
+                    "INFO",
+                    com.xploitmusic.app.core.util.formatTransitionLog(
+                        previousSongId = _currentSong.value?.id,
+                        newSongId = mediaId,
+                        positionMs = currentPosition.value,
+                        durationMs = duration.value,
+                        nowMs = System.currentTimeMillis()
+                    )
+                )
+
                 if (song != null) {
                     Log.d(TAG, "PlayerVM: 🎵 Transition matched known song: '${song.title}'")
                     onSongTransitioned(song)
