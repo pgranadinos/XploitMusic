@@ -59,6 +59,74 @@ class PipedMirrorInterceptorTest {
     }
 
     @Test
+    fun `usa la lista activa en runtime`() {
+        val req = request()
+        val hits = mutableListOf<String>()
+        val chain = mockk<okhttp3.Interceptor.Chain>()
+        every { chain.request() } returns req
+        every { chain.proceed(any()) } answers {
+            val target = firstArg<Request>()
+            hits += target.url.host
+            jsonResponse(target)
+        }
+
+        PipedMirrorInterceptor(
+            mirrors = { listOf("https://custom.example") },
+            initialHost = mirrors.first()
+        ).intercept(chain)
+
+        assertThat(hits).containsExactly("custom.example")
+    }
+
+    @Test
+    fun `rechaza entradas invalidas de la lista activa`() {
+        val req = request()
+        val hits = mutableListOf<String>()
+        val chain = mockk<okhttp3.Interceptor.Chain>()
+        every { chain.request() } returns req
+        every { chain.proceed(any()) } answers {
+            val target = firstArg<Request>()
+            hits += target.url.host
+            jsonResponse(target)
+        }
+
+        PipedMirrorInterceptor(
+            mirrors = {
+                listOf(
+                    "http://insecure.example",
+                    "user@bad.example",
+                    "bad.example?query=1",
+                    "bad.example#frag",
+                    "https://good.example"
+                )
+            },
+            initialHost = mirrors.first()
+        ).intercept(chain)
+
+        assertThat(hits).containsExactly("good.example")
+    }
+
+    @Test
+    fun `lista vacia cae a PIPED_MIRRORS`() {
+        val req = request("original.example")
+        val hits = mutableListOf<String>()
+        val chain = mockk<okhttp3.Interceptor.Chain>()
+        every { chain.request() } returns req
+        every { chain.proceed(any()) } answers {
+            val target = firstArg<Request>()
+            hits += target.url.host
+            jsonResponse(target)
+        }
+
+        PipedMirrorInterceptor(
+            mirrors = { emptyList() },
+            initialHost = "original.example"
+        ).intercept(chain)
+
+        assertThat(hits.first()).isEqualTo(PipedMirrorInterceptor.PIPED_MIRRORS.first())
+    }
+
+    @Test
     fun `skips mirror that answers 200 with plain text`() {
         val req = request()
         val hits = mutableListOf<String>()
@@ -131,7 +199,7 @@ class PipedMirrorInterceptorTest {
     @Test
     fun `circuit breaker skips a mirror marked unhealthy by a previous call`() {
         val req = request()
-        val interceptor = PipedMirrorInterceptor()
+        val interceptor = PipedMirrorInterceptor(initialHost = mirrors.first())
 
         val firstHits = mutableListOf<String>()
         val firstChain = mockk<okhttp3.Interceptor.Chain>()

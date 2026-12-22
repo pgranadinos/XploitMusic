@@ -22,7 +22,9 @@ import java.io.IOException
  *   para no repetir timeouts en cada reproducción.
  */
 class PipedMirrorInterceptor internal constructor(
-    private val health: MirrorHealth = MirrorHealth()
+    private val health: MirrorHealth = MirrorHealth(),
+    private val mirrors: () -> List<String> = { PIPED_MIRRORS },
+    private val initialHost: String = ""
 ) : Interceptor {
 
     companion object {
@@ -149,8 +151,11 @@ class PipedMirrorInterceptor internal constructor(
      * volvió, sin repetir la espera completa en cada reproducción.
      */
     private fun mirrorsInPriorityOrder(): List<String> {
-        val healthy = PIPED_MIRRORS.filter { mirrorHealth.isHealthy(it) }
-        return healthy.ifEmpty { listOf(PIPED_MIRRORS.first()) }
+        val configured = mirrors().mapNotNull { MirrorListParser.normalize(it) }
+        val healthy = configured.filter { mirrorHealth.isHealthy(it) }
+        if (healthy.isNotEmpty()) return healthy
+        val fallback = PIPED_MIRRORS.filter { mirrorHealth.isHealthy(it) }
+        return fallback.ifEmpty { PIPED_MIRRORS }
     }
 
     private fun isJsonBody(response: Response): Boolean {
@@ -167,6 +172,8 @@ class PipedMirrorInterceptor internal constructor(
     }
 
     private fun isPipedRequest(request: Request): Boolean {
-        return PIPED_MIRRORS.any { mirror -> request.url.host == mirror }
+        val host = request.url.host
+        if (initialHost.isNotBlank() && host == initialHost) return true
+        return mirrorsInPriorityOrder().contains(host)
     }
 }

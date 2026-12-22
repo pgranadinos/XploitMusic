@@ -1,8 +1,14 @@
 package com.xploitmusic.app.core.di
 
+import android.content.Context
 import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import com.xploitmusic.app.BuildConfig
+import com.xploitmusic.app.core.network.InvidiousMirrorInterceptor
 import com.xploitmusic.app.core.network.JsonContentGuardInterceptor
+import com.xploitmusic.app.core.network.MirrorListCache
+import com.xploitmusic.app.core.network.MirrorLists
 import com.xploitmusic.app.core.network.NetworkErrorInterceptor
 import com.xploitmusic.app.core.network.PipedMirrorInterceptor
 import com.xploitmusic.app.core.network.RequestIdInterceptor
@@ -13,7 +19,9 @@ import com.xploitmusic.app.data.remote.LrcLibApi
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.Dispatchers
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -82,15 +90,44 @@ object NetworkModule {
      */
     @Provides
     @Singleton
-    fun providePipedApi(okHttpClient: OkHttpClient): PipedApi {
-        val pipedClient = okHttpClient.newBuilder()
-            .addInterceptor(PipedMirrorInterceptor())
-            .build()
+    fun provideMirrorListCache(
+        dataStore: DataStore<Preferences>,
+        @ApplicationContext context: Context
+    ): MirrorListCache = MirrorListCache(
+        dataStore = dataStore,
+        seedJsonProvider = {
+            runCatching {
+                context.assets.open("mirrors.json").bufferedReader().use { it.readText() }
+            }.getOrNull()
+        },
+        defaults = MirrorLists(
+            schemaVersion = 1,
+            piped = PipedMirrorInterceptor.PIPED_MIRRORS,
+            invidious = listOf("invidious.projectsegfau.lt")
+        ),
+        ioDispatcher = Dispatchers.IO
+    )
 
+    @Provides
+    @Singleton
+    fun providePipedApi(
+        okHttpClient: OkHttpClient,
+        mirrorListCache: MirrorListCache
+    ): PipedApi {
         val baseUrl = safeBaseUrl(
             candidate = BuildConfig.PIPED_BASE_URL,
             fallback = "https://${PipedMirrorInterceptor.PRIMARY_HOST}/"
         )
+        val pipedHost = java.net.URI(baseUrl).host.orEmpty()
+
+        val pipedClient = okHttpClient.newBuilder()
+            .addInterceptor(
+                PipedMirrorInterceptor(
+                    mirrors = { mirrorListCache.mirrors.value.piped.map { "https://$it" } },
+                    initialHost = pipedHost
+                )
+            )
+            .build()
 
         return Retrofit.Builder()
             .baseUrl(baseUrl)
@@ -127,13 +164,25 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideInvidiousApi(okHttpClient: OkHttpClient): InvidiousApi {
+    fun provideInvidiousApi(
+        okHttpClient: OkHttpClient,
+        mirrorListCache: MirrorListCache
+    ): InvidiousApi {
+        val invidiousBase = "https://invidious.projectsegfau.lt/"
+        val invidiousHost = java.net.URI(invidiousBase).host.orEmpty()
+
         val invidiousClient = okHttpClient.newBuilder()
+            .addInterceptor(
+                InvidiousMirrorInterceptor(
+                    mirrors = { mirrorListCache.mirrors.value.invidious },
+                    initialHost = invidiousHost
+                )
+            )
             .addInterceptor(JsonContentGuardInterceptor("INVIDIOUS"))
             .build()
 
         return Retrofit.Builder()
-            .baseUrl("https://invidious.projectsegfau.lt/")
+            .baseUrl(invidiousBase)
             .client(invidiousClient)
             .addConverterFactory(GsonConverterFactory.create())
             .build()

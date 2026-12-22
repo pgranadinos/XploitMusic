@@ -39,6 +39,9 @@ class XploitApp : Application(), ImageLoaderFactory, Configuration.Provider {
     @Inject
     lateinit var downloadNetworkSettings: DownloadNetworkSettings
 
+    @Inject
+    lateinit var mirrorListCache: com.xploitmusic.app.core.network.MirrorListCache
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val workManagerConfiguration: Configuration
@@ -70,6 +73,8 @@ class XploitApp : Application(), ImageLoaderFactory, Configuration.Provider {
         })
 
         playbackLogManager.startNetworkMonitoring()
+
+        appScope.launch { mirrorListCache.refresh() }
 
         // Schedule periodic storage integrity check + LRU eviction
         offlineManager.schedulePeriodicCleanup()
