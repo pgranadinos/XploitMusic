@@ -23,6 +23,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -59,13 +60,14 @@ class PlayerViewModelHttp403RetryTest {
     private val networkTypeFlow = MutableStateFlow("Wi-Fi")
     private val networkEventsFlow = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private val playerErrorFlow = MutableSharedFlow<PlayerError>()
+    private val isPlayingFlow = MutableStateFlow(true)
 
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
 
         mockPlayerRepo = mockk(relaxed = true) {
-            every { isPlaying } returns flowOf(true)
+            every { isPlaying } returns isPlayingFlow
             every { currentPosition } returns MutableStateFlow(5000L)
             every { duration } returns flowOf(100000L)
             every { trackEnded } returns flowOf(Unit)
@@ -228,6 +230,80 @@ class PlayerViewModelHttp403RetryTest {
 
             assertThat(viewModel.skippedTrackNotice.value).isNull()
             assertThat(queueManager.currentTrack.value?.id).isEqualTo("s1")
+        }
+
+    @Test
+    fun `G el reset de keepForeground espera a READY tras el reintento`() =
+        runTest(testDispatcher) {
+            isPlayingFlow.value = false
+            val song = song("s1", "Una")
+            val next = song("s2", "Dos")
+            var calls = 0
+            coEvery { mockGetStream("s1") } answers {
+                calls++
+                if (calls == 1) {
+                    throw badHttp403()
+                } else {
+                    Resource.Success("https://fresh.example/audio")
+                }
+            }
+
+            viewModel.playSong(song, listOf(song, next))
+            runCurrent()
+
+            verify(exactly = 0) {
+                mockPlaybackLogManager.setKeepForegroundForPendingResume(
+                    false,
+                    "ready-exito-stream"
+                )
+            }
+
+            isPlayingFlow.value = true
+            runCurrent()
+
+            verify(exactly = 1) {
+                mockPlaybackLogManager.setKeepForegroundForPendingResume(
+                    false,
+                    "ready-exito-stream"
+                )
+            }
+        }
+
+    @Test
+    fun `reintento por error de player activa keepForeground y lo libera al volver a reproducir`() =
+        runTest(testDispatcher) {
+            isPlayingFlow.value = false
+            val song = song("s1", "Una")
+            val next = song("s2", "Dos")
+            coEvery { mockGetStream("s1") } returns Resource.Success("https://fresh.example/audio")
+            viewModel.playSong(song, listOf(song, next))
+            runCurrent()
+
+            playerErrorFlow.emit(
+                PlayerError(
+                    code = PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                    codeName = "ERROR_CODE_IO_BAD_HTTP_STATUS (2004)",
+                    message = "Error del servidor de audio (HTTP Source error)"
+                )
+            )
+            runCurrent()
+
+            verify(exactly = 1) {
+                mockPlaybackLogManager.setKeepForegroundForPendingResume(true, "reintento-stream")
+            }
+            verify(exactly = 0) {
+                mockPlaybackLogManager.setKeepForegroundForPendingResume(false, "ready-exito-stream")
+            }
+
+            isPlayingFlow.value = true
+            runCurrent()
+
+            verify(exactly = 1) {
+                mockPlaybackLogManager.setKeepForegroundForPendingResume(false, "ready-exito-stream")
+            }
+
+            advanceTimeBy(1000L)
+            runCurrent()
         }
 
     private fun badHttp403(): PlaybackException {

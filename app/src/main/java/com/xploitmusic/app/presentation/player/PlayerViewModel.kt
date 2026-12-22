@@ -251,6 +251,7 @@ class PlayerViewModel @Inject constructor(
     // Stale HTTP completions check this to avoid overwriting state.
     @Volatile private var _playGeneration: Long = 0L
     private var retried403For: Pair<String, Long>? = null
+    private var pendingRetryReadyReset = false
 
     // Flag to ignore transitions caused by our own prepare() calls
     private var _ignoringTransition = false
@@ -347,6 +348,16 @@ class PlayerViewModel @Inject constructor(
                     _errorMessage.value = null
                 }
                 _sessionChecked.value = true
+            }
+        }
+
+        // READY tras un reintento: isPlaying es la señal existente más cercana.
+        viewModelScope.launch {
+            playerRepository.isPlaying.collect { playing ->
+                if (playing && pendingRetryReadyReset) {
+                    pendingRetryReadyReset = false
+                    playbackLogManager.setKeepForegroundForPendingResume(false, "ready-exito-stream")
+                }
             }
         }
 
@@ -531,6 +542,8 @@ class PlayerViewModel @Inject constructor(
 
                     Log.w(TAG, "PlayerVM: 🔄 Stream error for '${currentSong.title}' ($codeName). Retrying fetch (attempt $currentSongRetryCount)...")
                     playbackLogManager.log("PLAYBACK", "WARN", "Retrying stream fetch for song '${currentSong.title}' ($capturedSongId) due to error $codeName ($errorMsg) (attempt $currentSongRetryCount)")
+                    playbackLogManager.setKeepForegroundForPendingResume(true, "reintento-stream")
+                    pendingRetryReadyReset = true
 
                     viewModelScope.launch {
                         delay(currentSongRetryCount * 1000L) // Increasing backoff between retries (1s, 2s)
@@ -541,6 +554,8 @@ class PlayerViewModel @Inject constructor(
                         }
                     }
                 } else {
+                    playbackLogManager.setKeepForegroundForPendingResume(false, "reintentos-agotados")
+                    pendingRetryReadyReset = false
                     val friendlyMsg = makeFriendlyError(errorMsg)
                     _errorMessage.value = friendlyMsg
                     _playbackState.value = PlaybackState.Error(friendlyMsg)
@@ -892,7 +907,13 @@ class PlayerViewModel @Inject constructor(
             reconnectAttemptActive = false
             cancelDnsRetry("nueva_cancion")
             playbackLogManager.setKeepForegroundForPendingResume(false, "nueva_cancion")
+            pendingRetryReadyReset = false
         }
+        playbackLogManager.log(
+            "DIAG_RETRY",
+            "INFO",
+            "[DIAG_RETRY] songId=${song.id} retryCount=$currentSongRetryCount generation=$generation"
+        )
         activeStreamSong = song
         // OPTIMISTIC UPDATE: Set _currentSong immediately so the UI shows the song
         // while we fetch the stream URL. ExoPlayer transition will confirm later.
@@ -1160,10 +1181,14 @@ class PlayerViewModel @Inject constructor(
                     playbackCacheIndex.remove(song.id)
                     streamRepository.invalidateStream(song.id)
                     playbackLogManager.log("PAUSA", "WARN", "origen=vm-reintento-403")
+                    playbackLogManager.setKeepForegroundForPendingResume(true, "reintento-stream-403")
+                    pendingRetryReadyReset = true
                     playInternal(song, generation, isRetry = true)
                     return
                 }
                 retried403For = null
+                playbackLogManager.setKeepForegroundForPendingResume(false, "reintentos-agotados-403")
+                pendingRetryReadyReset = false
                 if (queueManager.hasNext()) {
                     _skippedTrackNotice.value = song.title
                     triggerAutoSkip()

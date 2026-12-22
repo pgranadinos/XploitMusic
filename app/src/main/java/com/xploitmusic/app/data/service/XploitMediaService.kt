@@ -199,6 +199,20 @@ internal fun shouldKeepForeground(
     keepFlag: Boolean
 ): Boolean = isOngoing || startInForegroundRequired || keepFlag
 
+internal fun shouldForceForegroundOnIdle(
+    isOngoing: Boolean,
+    keepFlag: Boolean,
+    playbackState: Int
+): Boolean = (isOngoing || keepFlag) && playbackState == Player.STATE_IDLE
+
+internal fun shouldRetryCurrentSongOn403(taskRemoved: Boolean, error: Throwable): Boolean =
+    taskRemoved &&
+        com.xploitmusic.app.presentation.player.NetworkErrorClassifier
+            .classifyStreamFailure(error, error.message) ==
+        com.xploitmusic.app.presentation.player.StreamFailureKind.HTTP_403
+
+internal fun shouldResetTaskRemovedOnForeground(taskRemoved: Boolean): Boolean = taskRemoved
+
 internal class XploitMediaNotificationProvider(
     private val context: android.content.Context,
     private val isSessionClosed: () -> Boolean
@@ -392,6 +406,19 @@ class XploitMediaService : MediaLibraryService() {
     private var favoriteStateJob: Job? = null
     private var currentFavorite = false
     private var sessionClosed = false
+    private var taskRemovedForBackgroundRecovery = false
+    private val processLifecycleObserver = object : androidx.lifecycle.DefaultLifecycleObserver {
+        override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+            if (shouldResetTaskRemovedOnForeground(taskRemovedForBackgroundRecovery)) {
+                taskRemovedForBackgroundRecovery = false
+                playbackLogManager.log(
+                    "DIAG_SERVICIO",
+                    "INFO",
+                    "taskRemovedForBackgroundRecovery=false motivo=app-foreground"
+                )
+            }
+        }
+    }
 
     @Inject
     lateinit var playbackLogManager: com.xploitmusic.app.core.util.PlaybackLogManager
@@ -429,6 +456,13 @@ class XploitMediaService : MediaLibraryService() {
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             val songId = player.currentMediaItem?.mediaId ?: "unknown"
             playbackLogManager.log("PLAYBACK", "ERROR", "ExoPlayer error for song ID $songId: code=${error.errorCodeName}, msg=${error.message}")
+            if (songId != "unknown" &&
+                shouldRetryCurrentSongOn403(taskRemovedForBackgroundRecovery, error)
+            ) {
+                serviceScope.launch {
+                    backgroundPlaybackNavigator.retryCurrentSongOnHttp403(songId)
+                }
+            }
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
             val stateStr = when (playbackState) {
@@ -497,6 +531,26 @@ class XploitMediaService : MediaLibraryService() {
                             "description=${info.description ?: "sin descripción"} timestamp=$timestamp"
                     )
                 }
+            }
+        }
+
+        androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
+
+        serviceScope.launch {
+            while (true) {
+                delay(10_000L)
+                val currentPlayer = mediaSession?.player ?: player
+                val mediaItem = currentPlayer.currentMediaItem ?: continue
+                playbackLogManager.log(
+                    "DIAG_LATIDO",
+                    "INFO",
+                    "[DIAG_LATIDO] mediaId=${mediaItem.mediaId} " +
+                        "playbackState=${currentPlayer.playbackState} " +
+                        "playWhenReady=${currentPlayer.playWhenReady} " +
+                        "isPlaying=${currentPlayer.isPlaying} " +
+                        "pos=${currentPlayer.currentPosition} " +
+                        "dur=${currentPlayer.duration} retryCount=no disponible"
+                )
             }
         }
 
@@ -608,6 +662,11 @@ class XploitMediaService : MediaLibraryService() {
                 NotificationChannel(channel, "Reanudación de música", NotificationManager.IMPORTANCE_LOW)
             )
         }
+        playbackLogManager.log(
+            "DIAG_NOTIF",
+            "INFO",
+            "[DIAG_NOTIF] startForeground id=${DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID} causa=showResumeNotification"
+        )
         startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID,
             NotificationCompat.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.ic_media_play)
@@ -636,26 +695,32 @@ class XploitMediaService : MediaLibraryService() {
             playWhenReady = playWhenReady,
             playerError = session.player.playerError != null
         )
+        val keepFlag = playbackLogManager.keepForegroundForPendingResume.value
         val keepForeground = shouldKeepForeground(
             isOngoing = isOngoing,
             startInForegroundRequired = startInForegroundRequired,
-            keepFlag = playbackLogManager.keepForegroundForPendingResume.value
+            keepFlag = keepFlag
         )
         val reason = when {
             mediaItemCount > 0 && !sessionClosed -> "SESSION_ACTIVE_MEDIA_LOADED"
             startInForegroundRequired -> "START_IN_FOREGROUND_REQUIRED"
-            playbackLogManager.keepForegroundForPendingResume.value -> "KEEP_FLAG_TRUE"
+            keepFlag -> "KEEP_FLAG_TRUE"
             else -> "ALLOW_DROP"
         }
         playbackLogManager.log(
             "NOTIFICATION",
             "INFO",
-            "onUpdateNotification: mediaItemCount=$mediaItemCount sessionClosed=$sessionClosed playbackState=$playbackState startInForegroundRequired=$startInForegroundRequired keepFlag=${playbackLogManager.keepForegroundForPendingResume.value} ongoing=$isOngoing -> effectiveStartForeground=$keepForeground reason=$reason"
+            "onUpdateNotification: mediaItemCount=$mediaItemCount sessionClosed=$sessionClosed playbackState=$playbackState startInForegroundRequired=$startInForegroundRequired keepFlag=$keepFlag ongoing=$isOngoing -> effectiveStartForeground=$keepForeground reason=$reason"
         )
 
-        if (isOngoing && playbackState == Player.STATE_IDLE) {
+        if (shouldForceForegroundOnIdle(isOngoing, keepFlag, playbackState)) {
             val mediaNotification = notificationProvider.getNotificationForSession(session)
             if (mediaNotification != null) {
+                playbackLogManager.log(
+                    "DIAG_NOTIF",
+                    "INFO",
+                    "[DIAG_NOTIF] startForeground id=${mediaNotification.notificationId} causa=onUpdateNotification-idle-ongoing"
+                )
                 startForeground(mediaNotification.notificationId, mediaNotification.notification)
                 return
             }
@@ -668,9 +733,21 @@ class XploitMediaService : MediaLibraryService() {
         if (showingResumeNotification) {
             showingResumeNotification = false
             playbackLogManager.log("NOTIFICATION", "WARN", "finishFailedResumption: stopForeground invocado")
+            playbackLogManager.log(
+                "DIAG_NOTIF",
+                "WARN",
+                "[DIAG_NOTIF] stopForeground causa=finishFailedResumption remove=${STOP_FOREGROUND_REMOVE}"
+            )
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
-        if (player.mediaItemCount == 0 && pendingResumption == null) stopSelf()
+        if (player.mediaItemCount == 0 && pendingResumption == null) {
+            playbackLogManager.log(
+                "DIAG_NOTIF",
+                "INFO",
+                "[DIAG_NOTIF] stopSelf causa=finishFailedResumption sin media items ni resumption pendiente"
+            )
+            stopSelf()
+        }
     }
 
     /** Refresh an expired stream only when playback is actually requested. */
@@ -771,9 +848,15 @@ class XploitMediaService : MediaLibraryService() {
         )
         val sessionPlayer = mediaSession?.player
         if (sessionPlayer == null || sessionPlayer.mediaItemCount == 0) {
+            playbackLogManager.log(
+                "DIAG_NOTIF",
+                "INFO",
+                "[DIAG_NOTIF] stopSelf causa=onTaskRemoved sin media items"
+            )
             stopSelf()
             return
         }
+        taskRemovedForBackgroundRecovery = true
 
         // Keep the paused media session discoverable for headset/car controls.
         // MediaSessionService's default task-removed handling stops an idle service.
@@ -783,6 +866,7 @@ class XploitMediaService : MediaLibraryService() {
 
     override fun onDestroy() {
         sessionClosed = true
+        androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.removeObserver(processLifecycleObserver)
         try {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
         } catch (_: Exception) {}

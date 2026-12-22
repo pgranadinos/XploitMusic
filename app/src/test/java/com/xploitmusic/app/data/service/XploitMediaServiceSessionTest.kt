@@ -1,10 +1,14 @@
 package com.xploitmusic.app.data.service
 
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import com.google.common.truth.Truth.assertThat
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 class XploitMediaServiceSessionTest {
@@ -129,5 +133,97 @@ class XploitMediaServiceSessionTest {
             keepFlag = true
         )
         assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `shouldForceForegroundOnIdle - no ongoing con keepFlag en IDLE → true`() {
+        assertThat(
+            shouldForceForegroundOnIdle(
+                isOngoing = false,
+                keepFlag = true,
+                playbackState = Player.STATE_IDLE
+            )
+        ).isTrue()
+    }
+
+    @Test
+    fun `shouldForceForegroundOnIdle - no ongoing sin keepFlag en IDLE → false`() {
+        assertThat(
+            shouldForceForegroundOnIdle(
+                isOngoing = false,
+                keepFlag = false,
+                playbackState = Player.STATE_IDLE
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun `shouldForceForegroundOnIdle - ongoing en IDLE → true`() {
+        assertThat(
+            shouldForceForegroundOnIdle(
+                isOngoing = true,
+                keepFlag = false,
+                playbackState = Player.STATE_IDLE
+            )
+        ).isTrue()
+    }
+
+    @Test
+    fun `shouldForceForegroundOnIdle - keepFlag en READY → false`() {
+        assertThat(
+            shouldForceForegroundOnIdle(
+                isOngoing = false,
+                keepFlag = true,
+                playbackState = Player.STATE_READY
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun `retry 403 tras onTaskRemoved`() {
+        assertThat(shouldRetryCurrentSongOn403(true, badHttp403())).isTrue()
+    }
+
+    @Test
+    fun `no retry 403 sin onTaskRemoved`() {
+        assertThat(shouldRetryCurrentSongOn403(false, badHttp403())).isFalse()
+    }
+
+    @Test
+    fun `no retry no-403 tras onTaskRemoved`() {
+        assertThat(shouldRetryCurrentSongOn403(true, IOException("sin respuesta HTTP"))).isFalse()
+    }
+
+    @Test
+    fun `al volver a foreground se desactiva el reintento 403 de background`() {
+        val error = badHttp403()
+        var taskRemoved = true
+
+        assertThat(shouldRetryCurrentSongOn403(taskRemoved, error)).isTrue()
+
+        if (shouldResetTaskRemovedOnForeground(taskRemoved)) {
+            taskRemoved = false
+        }
+
+        assertThat(taskRemoved).isFalse()
+        assertThat(shouldRetryCurrentSongOn403(taskRemoved, error)).isFalse()
+    }
+
+    private fun badHttp403(): PlaybackException {
+        val cause = HttpDataSource.InvalidResponseCodeException(
+            403,
+            "HTTP 403",
+            null,
+            emptyMap(),
+            DataSpec.Builder()
+                .setUri(android.net.Uri.parse("https://example.com/audio"))
+                .build(),
+            ByteArray(0)
+        )
+        return PlaybackException(
+            "Source error",
+            cause,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        )
     }
 }

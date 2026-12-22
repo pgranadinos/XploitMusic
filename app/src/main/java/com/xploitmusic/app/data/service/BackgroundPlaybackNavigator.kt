@@ -252,6 +252,70 @@ class BackgroundPlaybackNavigator @Inject constructor(
         navigateNext()
     }
 
+    suspend fun retryCurrentSongOnHttp403(songId: String) {
+        val song = queueManager.currentTrack.value
+        if (song == null || song.id != songId) return
+        if (!navigationMutex.tryLock()) return
+        try {
+            retryHttp403AndRecover(song, queueManager.currentIndex.value)
+        } finally {
+            navigationMutex.unlock()
+        }
+    }
+
+    private suspend fun retryHttp403AndRecover(song: Song, initialIndex: Int) {
+        var installedIndex = initialIndex
+        var retryKeepFlagActive = false
+        try {
+            playbackLogManager.setKeepForegroundForPendingResume(
+                true,
+                "bg-reintento-stream-403"
+            )
+            retryKeepFlagActive = true
+            playbackLogManager.log(
+                "NAVEGACION",
+                "WARN",
+                "Reintentando stream (403) para '${song.title}'"
+            )
+            delay(2000L)
+            val retryResult = resolveSourceUncached(song)
+            if (retryResult is ResolveResult.Success) {
+                currentCoroutineContext().ensureActive()
+                playerRepository.prepare(retryResult.url, song)
+                installedIndex = queueManager.currentIndex.value
+                playerRepository.play()
+                playerRepository.awaitPlaybackStarted(song.id)
+                playbackLogManager.setKeepForegroundForPendingResume(
+                    false,
+                    "bg-ready-exito-403"
+                )
+                retryKeepFlagActive = false
+                return
+            }
+            retryKeepFlagActive = false
+            handleExhaustedHttp403(song, installedIndex)
+        } catch (cancelled: CancellationException) {
+            if (retryKeepFlagActive) {
+                playbackLogManager.setKeepForegroundForPendingResume(
+                    false,
+                    "bg-reintento-cancelado-403"
+                )
+            }
+            throw cancelled
+        } catch (retryError: Exception) {
+            retryKeepFlagActive = false
+            handleExhaustedHttp403(song, installedIndex)
+        }
+    }
+
+    private suspend fun handleExhaustedHttp403(song: Song, installedIndex: Int) {
+        playbackLogManager.setKeepForegroundForPendingResume(false, "bg-reintentos-agotados-403")
+        playbackLogManager.log("PAUSA", "WARN", "origen=fallo-stream-403")
+        playerRepository.pause()
+        playbackLogManager.log("NAVEGACION", "ERROR", "Fallo de stream (403) para '${song.title}'")
+        queueManager.skipToIndex(installedIndex)
+    }
+
     internal suspend fun navigateNext() = navigationMutex.withLock {
         val originalIndex = queueManager.currentIndex.value
         val attemptedIds = mutableSetOf<String>()
@@ -348,13 +412,8 @@ class BackgroundPlaybackNavigator @Inject constructor(
                             NetworkErrorClassifier.classifyStreamFailure(error, error.message)
                         if (failureKind != StreamFailureKind.OTHER) {
                             if (failureKind == StreamFailureKind.HTTP_403) {
-                                playbackLogManager.log("PAUSA", "WARN", "origen=fallo-stream-403")
-                                playerRepository.pause()
-                                playbackLogManager.log(
-                                    "NAVEGACION",
-                                    "ERROR",
-                                    "Fallo de stream (403) para '${nextSong.title}'"
-                                )
+                                retryHttp403AndRecover(nextSong, installedIndex)
+                                return@withLock
                             } else {
                                 playbackLogManager.log("PAUSA", "WARN", "origen=fallo-red-reproducir")
                                 playerRepository.pause()
