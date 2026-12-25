@@ -20,6 +20,7 @@ val localBffBaseUrl = localProperties.getProperty(
     "http://10.0.2.2:8080/api/v1/"
 )
 val spotifyClientId = localProperties.getProperty("SPOTIFY_CLIENT_ID", "").trim()
+val mirrorListUrl = localProperties.getProperty("MIRROR_LIST_URL", "").trim()
 
 val gitCommitHash = try {
     val process = ProcessBuilder("git", "rev-parse", "--short", "HEAD")
@@ -57,6 +58,7 @@ android {
         buildConfigField("String", "PIPED_BASE_URL", "\"https://api.piped.private.coffee/\"")
         buildConfigField("String", "LRCLIB_BASE_URL", "\"https://lrclib.net/\"")
         buildConfigField("String", "SPOTIFY_CLIENT_ID", spotifyClientId.asBuildConfigString())
+        buildConfigField("String", "MIRROR_LIST_URL", mirrorListUrl.asBuildConfigString())
         buildConfigField("String", "GIT_COMMIT_HASH", "\"$gitCommitHash\"")
     }
 

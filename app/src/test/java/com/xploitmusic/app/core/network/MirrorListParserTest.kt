@@ -159,7 +159,10 @@ class MirrorListParserTest {
             "pipedapi.adminforge.de",
             "pipedapi.kavin.rocks"
         ).inOrder()
-        assertThat(result.invidious).containsExactly("invidious.projectsegfau.lt")
+        assertThat(result.invidious).containsExactly(
+            "invidious.projectsegfau.lt",
+            "yt.chocolatemoo53.com"
+        ).inOrder()
     }
 
     private fun pipedOf(entry: String): List<String> {

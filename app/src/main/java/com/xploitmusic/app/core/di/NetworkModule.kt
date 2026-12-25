@@ -8,6 +8,7 @@ import com.xploitmusic.app.BuildConfig
 import com.xploitmusic.app.core.network.InvidiousMirrorInterceptor
 import com.xploitmusic.app.core.network.JsonContentGuardInterceptor
 import com.xploitmusic.app.core.network.MirrorListCache
+import com.xploitmusic.app.core.network.MirrorListRemoteClient
 import com.xploitmusic.app.core.network.MirrorLists
 import com.xploitmusic.app.core.network.NetworkErrorInterceptor
 import com.xploitmusic.app.core.network.PipedMirrorInterceptor
@@ -90,9 +91,18 @@ object NetworkModule {
      */
     @Provides
     @Singleton
+    fun provideMirrorListRemoteClient(okHttpClient: OkHttpClient): MirrorListRemoteClient =
+        MirrorListRemoteClient(
+            client = okHttpClient,
+            ioDispatcher = Dispatchers.IO
+        )
+
+    @Provides
+    @Singleton
     fun provideMirrorListCache(
         dataStore: DataStore<Preferences>,
-        @ApplicationContext context: Context
+        @ApplicationContext context: Context,
+        remoteClient: MirrorListRemoteClient
     ): MirrorListCache = MirrorListCache(
         dataStore = dataStore,
         seedJsonProvider = {
@@ -105,7 +115,9 @@ object NetworkModule {
             piped = PipedMirrorInterceptor.PIPED_MIRRORS,
             invidious = listOf("invidious.projectsegfau.lt")
         ),
-        ioDispatcher = Dispatchers.IO
+        ioDispatcher = Dispatchers.IO,
+        remoteUrl = BuildConfig.MIRROR_LIST_URL,
+        remoteFetcher = { url -> remoteClient.fetch(url) }
     )
 
     @Provides
