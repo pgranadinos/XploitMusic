@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
@@ -86,6 +87,23 @@ internal fun mediaButtonRequestsPlay(intent: Intent, playWhenReady: Boolean): Bo
         KeyEvent.KEYCODE_HEADSETHOOK -> !playWhenReady
         else -> false
     }
+}
+
+internal fun shouldResumeFromNotificationPlayPause(
+    isNotificationController: Boolean,
+    isKeyDownPlayPause: Boolean,
+    playbackState: Int,
+    mediaItemCount: Int,
+    errorCode: Int?,
+    playWhenReady: Boolean
+): Boolean {
+    return isNotificationController &&
+        isKeyDownPlayPause &&
+        playbackState == Player.STATE_IDLE &&
+        mediaItemCount > 0 &&
+        playWhenReady &&
+        (errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+            errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
 }
 
 /** ExoPlayer requires a URI even while the saved song's metadata is being restored. */
@@ -193,6 +211,18 @@ internal fun shouldBeOngoing(
     return true
 }
 
+internal fun shouldStayOngoingOnNetworkPause(
+    mediaItemCount: Int,
+    sessionClosed: Boolean,
+    playbackState: Int,
+    playerErrorCode: Int?
+): Boolean {
+    if (mediaItemCount <= 0 || sessionClosed) return false
+    if (playbackState != Player.STATE_IDLE) return false
+    return playerErrorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+        playerErrorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+}
+
 internal fun shouldKeepForeground(
     isOngoing: Boolean,
     startInForegroundRequired: Boolean,
@@ -260,6 +290,11 @@ internal class XploitMediaNotificationProvider(
             playbackState = mediaSession.player.playbackState,
             playWhenReady = mediaSession.player.playWhenReady,
             playerError = mediaSession.player.playerError != null
+        ) || shouldStayOngoingOnNetworkPause(
+            mediaItemCount = mediaItemCount,
+            sessionClosed = sessionClosed,
+            playbackState = mediaSession.player.playbackState,
+            playerErrorCode = mediaSession.player.playerError?.errorCode
         )
         val notification = mediaNotification.notification
         if (isOngoing) {
@@ -694,6 +729,11 @@ class XploitMediaService : MediaLibraryService() {
             playbackState = playbackState,
             playWhenReady = playWhenReady,
             playerError = session.player.playerError != null
+        ) || shouldStayOngoingOnNetworkPause(
+            mediaItemCount = mediaItemCount,
+            sessionClosed = sessionClosed,
+            playbackState = playbackState,
+            playerErrorCode = player.playerError?.errorCode
         )
         val keepFlag = playbackLogManager.keepForegroundForPendingResume.value
         val keepForeground = shouldKeepForeground(
@@ -922,6 +962,35 @@ class XploitMediaService : MediaLibraryService() {
     }
 
     private inner class MediaLibrarySessionCallback : MediaLibrarySession.Callback {
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent
+        ): Boolean {
+            @Suppress("DEPRECATION")
+            val keyEvent = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+            } else {
+                intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT) as? KeyEvent
+            }
+            val isKeyDownPlayPause = intent.action == Intent.ACTION_MEDIA_BUTTON &&
+                keyEvent?.action == KeyEvent.ACTION_DOWN &&
+                keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            val shouldResume = shouldResumeFromNotificationPlayPause(
+                isNotificationController = session.isMediaNotificationController(controllerInfo),
+                isKeyDownPlayPause = isKeyDownPlayPause,
+                playbackState = session.player.playbackState,
+                mediaItemCount = session.player.mediaItemCount,
+                errorCode = session.player.playerError?.errorCode,
+                playWhenReady = session.player.playWhenReady
+            )
+            if (shouldResume) {
+                session.player.play()
+                return true
+            }
+            return super.onMediaButtonEvent(session, controllerInfo, intent)
+        }
+
         override fun onPlaybackResumption(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo

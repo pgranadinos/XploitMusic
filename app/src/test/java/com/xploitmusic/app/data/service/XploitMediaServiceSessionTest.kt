@@ -209,6 +209,176 @@ class XploitMediaServiceSessionTest {
         assertThat(shouldRetryCurrentSongOn403(taskRemoved, error)).isFalse()
     }
 
+    @Test
+    fun `IDLE con error de red y pista en cola mantiene ongoing`() {
+        val result = shouldStayOngoingOnNetworkPause(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_IDLE,
+            playerErrorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        )
+        assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `IDLE con error de red con timeout mantiene ongoing`() {
+        val result = shouldStayOngoingOnNetworkPause(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_IDLE,
+            playerErrorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        )
+        assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `IDLE sin error no cambia la decisión`() {
+        val result = shouldStayOngoingOnNetworkPause(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_IDLE,
+            playerErrorCode = null
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `IDLE con error no de red no mantiene ongoing`() {
+        val result = shouldStayOngoingOnNetworkPause(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_IDLE,
+            playerErrorCode = 1001 // código no-red
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `sesion cerrada o sin pistas no mantiene ongoing`() {
+        val result = shouldStayOngoingOnNetworkPause(
+            mediaItemCount = 0,
+            sessionClosed = true,
+            playbackState = Player.STATE_IDLE,
+            playerErrorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `READY con error de red no se trata aquí`() {
+        val result = shouldStayOngoingOnNetworkPause(
+            mediaItemCount = 1,
+            sessionClosed = false,
+            playbackState = Player.STATE_READY,
+            playerErrorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `notif play a) red 2001 con playWhenReady true reanuda`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = true,
+            isKeyDownPlayPause = true,
+            playbackState = Player.STATE_IDLE,
+            mediaItemCount = 1,
+            errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            playWhenReady = true
+        )
+        assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `notif play b) timeout 2002 con playWhenReady true reanuda`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = true,
+            isKeyDownPlayPause = true,
+            playbackState = Player.STATE_IDLE,
+            mediaItemCount = 1,
+            errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            playWhenReady = true
+        )
+        assertThat(result).isTrue()
+    }
+
+    @Test
+    fun `notif play c) guarda no es controlador de notificacion`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = false,
+            isKeyDownPlayPause = true,
+            playbackState = Player.STATE_IDLE,
+            mediaItemCount = 1,
+            errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            playWhenReady = true
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `notif play d) guarda error 1001 no es de red`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = true,
+            isKeyDownPlayPause = true,
+            playbackState = Player.STATE_IDLE,
+            mediaItemCount = 1,
+            errorCode = 1001,
+            playWhenReady = true
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `notif play e) guarda READY no es IDLE`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = true,
+            isKeyDownPlayPause = true,
+            playbackState = Player.STATE_READY,
+            mediaItemCount = 1,
+            errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            playWhenReady = true
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `notif play f) guarda sin pistas en cola`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = true,
+            isKeyDownPlayPause = true,
+            playbackState = Player.STATE_IDLE,
+            mediaItemCount = 0,
+            errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            playWhenReady = true
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `notif play g) guarda KEYCODE_MEDIA_PAUSE no intercepta`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = true,
+            isKeyDownPlayPause = false,
+            playbackState = Player.STATE_IDLE,
+            mediaItemCount = 1,
+            errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            playWhenReady = true
+        )
+        assertThat(result).isFalse()
+    }
+
+    @Test
+    fun `notif play h) guarda playWhenReady false no intercepta`() {
+        val result = shouldResumeFromNotificationPlayPause(
+            isNotificationController = true,
+            isKeyDownPlayPause = true,
+            playbackState = Player.STATE_IDLE,
+            mediaItemCount = 1,
+            errorCode = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            playWhenReady = false
+        )
+        assertThat(result).isFalse()
+    }
+
     private fun badHttp403(): PlaybackException {
         val cause = HttpDataSource.InvalidResponseCodeException(
             403,
