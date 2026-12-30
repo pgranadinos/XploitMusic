@@ -27,7 +27,9 @@ class StorageCleanupWorker @AssistedInject constructor(
         private const val TAG = "XploitDebug"
     }
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result = runCleanup()
+
+    internal suspend fun runCleanup(): Result {
         return try {
             Log.d(TAG, "StorageCleanupWorker: Starting integrity check + LRU eviction")
             offlineManager.verifyIntegrity()

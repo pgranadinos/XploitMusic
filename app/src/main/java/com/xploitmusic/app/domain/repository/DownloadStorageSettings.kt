@@ -9,4 +9,5 @@ import kotlinx.coroutines.flow.StateFlow
 interface DownloadStorageSettings {
     val maxStorageMb: StateFlow<Int>
     fun setMaxStorageMb(megabytes: Int)
+    suspend fun readMaxStorageMb(): Int = maxStorageMb.value
 }

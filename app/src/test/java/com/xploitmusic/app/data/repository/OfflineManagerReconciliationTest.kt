@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import com.xploitmusic.app.data.local.dao.DownloadDao
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.domain.repository.DownloadNetworkSettings
+import com.xploitmusic.app.domain.repository.DownloadStorageSettings
 import io.mockk.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -20,6 +21,9 @@ class OfflineManagerReconciliationTest {
         context = mockk(relaxed = true),
         downloadDao = downloadDao,
         downloadNetworkSettings = downloadNetworkSettings,
+        downloadStorageSettings = mockk<DownloadStorageSettings>(relaxed = true) {
+            every { maxStorageMb } returns MutableStateFlow(512)
+        },
         tasteSignalRecorder = mockk(relaxed = true)
     )
 

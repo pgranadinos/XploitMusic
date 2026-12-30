@@ -79,6 +79,9 @@ class XploitApp : Application(), ImageLoaderFactory, Configuration.Provider {
         // Schedule periodic storage integrity check + LRU eviction
         offlineManager.schedulePeriodicCleanup()
 
+        // Re-run eviction immediately whenever the configured storage limit changes.
+        appScope.launch { offlineManager.observeStorageLimit() }
+
         // Tras una restauración (Auto Backup), la base puede tener descargas
         // completas cuyos archivos ya no existen: pasan a PENDING y se reencolan
         // con la preferencia de red vigente.

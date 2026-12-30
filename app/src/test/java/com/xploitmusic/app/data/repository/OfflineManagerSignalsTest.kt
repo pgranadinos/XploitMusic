@@ -5,7 +5,10 @@ import com.google.common.truth.Truth.assertThat
 import com.xploitmusic.app.data.local.XploitDatabase
 import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.domain.repository.DownloadNetworkSettings
+import com.xploitmusic.app.domain.repository.DownloadStorageSettings
+import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Before
@@ -43,6 +46,9 @@ class OfflineManagerSignalsTest {
             context = RuntimeEnvironment.getApplication(),
             downloadDao = db.downloadDao(),
             downloadNetworkSettings = mockk<DownloadNetworkSettings>(relaxed = true),
+            downloadStorageSettings = mockk<DownloadStorageSettings>(relaxed = true) {
+                every { maxStorageMb } returns MutableStateFlow(512)
+            },
             tasteSignalRecorder = TasteSignalRecorder(db.tasteSignalDao())
         )
     }

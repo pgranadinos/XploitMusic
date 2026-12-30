@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -51,6 +52,13 @@ class DataStoreDownloadStorageSettings @Inject constructor(
             }
         }
     }
+
+    override suspend fun readMaxStorageMb(): Int =
+        try {
+            dataStore.data.first()[keyMaxStorageMb] ?: DEFAULT_MAX_STORAGE_MB
+        } catch (e: IOException) {
+            DEFAULT_MAX_STORAGE_MB
+        }
 
     companion object {
         const val DEFAULT_MAX_STORAGE_MB = 512

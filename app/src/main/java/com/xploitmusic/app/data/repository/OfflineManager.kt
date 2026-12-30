@@ -19,11 +19,14 @@ import com.xploitmusic.app.domain.model.DownloadNetworkPreference
 import com.xploitmusic.app.domain.model.DownloadQuality
 import com.xploitmusic.app.domain.model.Song
 import com.xploitmusic.app.domain.repository.DownloadNetworkSettings
+import com.xploitmusic.app.domain.repository.DownloadStorageSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -41,11 +44,11 @@ class OfflineManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val downloadDao: DownloadDao,
     private val downloadNetworkSettings: DownloadNetworkSettings,
+    private val downloadStorageSettings: DownloadStorageSettings,
     private val tasteSignalRecorder: TasteSignalRecorder
 ) {
     companion object {
         private const val TAG = "XploitDebug"
-        const val DEFAULT_MAX_STORAGE_BYTES = 500L * 1024 * 1024 // 500 MB
 
         private val AUDIO_EXTENSIONS = listOf("m4a", "webm", "mp3", "ogg", "aac")
 
@@ -222,14 +225,22 @@ class OfflineManager @Inject constructor(
     }
 
     /** Run LRU eviction to stay under storage limit */
-    suspend fun evictIfNeeded(maxBytes: Long = DEFAULT_MAX_STORAGE_BYTES) {
+    suspend fun evictIfNeeded(maxBytes: Long? = null) {
+        val limit = maxBytes ?: (downloadStorageSettings.readMaxStorageMb().toLong() * 1024L * 1024L)
         var used = downloadDao.getTotalStorageUsed() ?: 0L
-        while (used > maxBytes) {
+        while (used > limit) {
             val lru = downloadDao.getLeastRecentlyUsed(1).firstOrNull() ?: break
             lru.filePath?.let { File(it).delete() }
             downloadDao.delete(lru.songId)
             used -= lru.fileSizeBytes
             Log.d(TAG, "OfflineManager: Evicted '${lru.title}' (${lru.fileSizeBytes / 1024}KB)")
+        }
+    }
+
+    /** Re-executes LRU eviction whenever the configured storage limit changes. */
+    suspend fun observeStorageLimit() {
+        downloadStorageSettings.maxStorageMb.drop(1).collect { limitMb ->
+            evictIfNeeded(limitMb.toLong() * 1024L * 1024L)
         }
     }
 
@@ -387,10 +398,10 @@ class OfflineManager @Inject constructor(
 
     /**
      * Schedule a daily periodic cleanup job using WorkManager.
-     * Keeps storage usage under [maxBytes] by evicting least-recently-used tracks.
+     * Keeps storage usage under the configured limit by evicting least-recently-used tracks.
      * Safe to call multiple times — uses KEEP policy.
      */
-    fun schedulePeriodicCleanup(maxBytes: Long = DEFAULT_MAX_STORAGE_BYTES) {
+    fun schedulePeriodicCleanup() {
         val request = PeriodicWorkRequestBuilder<StorageCleanupWorker>(24, TimeUnit.HOURS)
             .setConstraints(
                 Constraints.Builder().setRequiresBatteryNotLow(true).build()
@@ -402,7 +413,8 @@ class OfflineManager @Inject constructor(
             ExistingPeriodicWorkPolicy.KEEP,
             request
         )
-        Log.d(TAG, "OfflineManager: Scheduled periodic storage cleanup (max ${maxBytes / 1024 / 1024}MB)")
+        val limitMb = downloadStorageSettings.maxStorageMb.value
+        Log.d(TAG, "OfflineManager: Scheduled periodic storage cleanup (max ${limitMb}MB)")
     }
 
     // ── Observable State ──

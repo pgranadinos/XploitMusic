@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.xploitmusic.app.core.util.Resource
 import com.xploitmusic.app.data.local.dao.DownloadDao
+import com.xploitmusic.app.data.local.entity.DownloadedTrackEntity
 import com.xploitmusic.app.data.provider.resolvePlayableStreamUrl
 import com.xploitmusic.app.data.repository.OfflineManager
 import com.xploitmusic.app.domain.model.Song
@@ -175,18 +176,13 @@ class DownloadWorker @AssistedInject constructor(
             completedFile = file
 
             // 4. Store completed record with checksum
-            downloadDao.insertRaw(track.copy(
-                status = "COMPLETED",
-                progress = 100,
-                filePath = file.absolutePath,
-                fileSizeBytes = file.length(),
-                downloadedAt = System.currentTimeMillis(),
-                lastAccessedAt = System.currentTimeMillis(),
-                format = downloaded.extension.uppercase(),
-                bitrate = 128,
+            onDownloadCompleted(
+                track = track,
+                file = file,
+                extension = downloaded.extension,
                 checksum = downloaded.checksum,
-                retryCount = runAttemptCount
-            ))
+                runAttemptCount = runAttemptCount
+            )
             Log.d(TAG, "DownloadWorker: ✅ '${track.title}' (${file.length() / 1024}KB) sha=${downloaded.checksum}")
             Result.success()
 
@@ -231,6 +227,31 @@ class DownloadWorker @AssistedInject constructor(
             showFailureNotification(track.title, "Error inesperado")
             Result.failure(workDataOf(KEY_ERROR to (e.message ?: "Error inesperado")))
         }
+    }
+
+    internal suspend fun onDownloadCompleted(
+        track: DownloadedTrackEntity,
+        file: File,
+        extension: String,
+        checksum: String,
+        runAttemptCount: Int
+    ) {
+        val now = System.currentTimeMillis()
+        downloadDao.insertRaw(
+            track.copy(
+                status = "COMPLETED",
+                progress = 100,
+                filePath = file.absolutePath,
+                fileSizeBytes = file.length(),
+                downloadedAt = now,
+                lastAccessedAt = now,
+                format = extension.uppercase(),
+                bitrate = 128,
+                checksum = checksum,
+                retryCount = runAttemptCount
+            )
+        )
+        offlineManager.evictIfNeeded()
     }
 
     /** Downloads [url] to [file], tracks progress and updates foreground notification. */
