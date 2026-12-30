@@ -43,7 +43,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import android.widget.Toast
 import com.xploitmusic.app.BuildConfig
@@ -74,20 +73,8 @@ fun SettingsScreen(
     LaunchedEffect(sessionLogExport) {
         when (val result = sessionLogExport) {
             is SessionLogExportResult.Ready -> {
-                val uri = FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.fileprovider",
-                    result.file
-                )
-                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                    putExtra(android.content.Intent.EXTRA_SUBJECT, "Log de sesión XploitMusic")
-                    clipData = android.content.ClipData.newRawUri("Log de sesión", uri)
-                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
                 context.startActivity(
-                    android.content.Intent.createChooser(send, "Exportar log de sesión")
+                    buildSessionLogShareChooser(context, result.file)
                 )
                 viewModel.consumeSessionLogExport()
             }

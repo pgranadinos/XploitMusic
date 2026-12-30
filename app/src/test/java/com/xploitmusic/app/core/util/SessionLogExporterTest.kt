@@ -148,4 +148,31 @@ class SessionLogExporterTest {
             )
         ).isNull()
     }
+
+    @Test
+    fun `C2 - valor por defecto 4 MiB conserva el final y marca omitidos`() {
+        val tail = "FINAL-C2\n"
+        val totalBytes = 4L * 1024L * 1024L + 1024L
+        val content = "A".repeat((totalBytes - tail.length).toInt()) + tail
+        val current = writeLog("currentC2Default.log", content)
+        val cacheDir = temporaryFolder.newFolder("cacheC2Default")
+
+        val exported = SessionLogExporter.copyToShareCache(
+            cacheDir = cacheDir,
+            currentLog = current
+        )
+
+        assertThat(exported).isNotNull()
+        val bytes = exported!!.readBytes()
+        val text = bytes.toString(Charsets.UTF_8)
+        val header = text.substringBefore("\n")
+        val omitted = Regex("\\d+").find(header)!!.value.toLong()
+        val kept = bytes.size.toLong() - (header.toByteArray(Charsets.UTF_8).size + 1)
+
+        assertThat(bytes.size.toLong()).isAtMost(SessionLogExporter.MAX_EXPORT_BYTES)
+        assertThat(text).startsWith("[omitidos ")
+        assertThat(header).endsWith(" bytes del inicio]")
+        assertThat(omitted + kept).isEqualTo(totalBytes)
+        assertThat(text).endsWith(tail)
+    }
 }

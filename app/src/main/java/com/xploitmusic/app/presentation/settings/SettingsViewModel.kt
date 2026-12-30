@@ -106,19 +106,19 @@ class SettingsViewModel @Inject constructor(
     fun exportSessionLog(cacheDir: File) {
         if (_sessionLogExport.value != null) return
         viewModelScope.launch(Dispatchers.IO) {
-            val current = playbackLogManager.currentLogFile()
-            val rotated = playbackLogManager.rotatedLogFile()
-            val result = if (SessionLogExporter.isEmptyLog(current) &&
-                SessionLogExporter.isEmptyLog(rotated)
-            ) {
-                SessionLogExportResult.Empty
-            } else {
-                SessionLogExporter.copyToShareCache(
-                    cacheDir = cacheDir,
-                    currentLog = current,
-                    rotatedLog = rotated
-                )?.let(SessionLogExportResult::Ready)
-                    ?: SessionLogExportResult.Failed
+            val result = playbackLogManager.withLogSnapshot { current, rotated ->
+                if (SessionLogExporter.isEmptyLog(current) &&
+                    SessionLogExporter.isEmptyLog(rotated)
+                ) {
+                    SessionLogExportResult.Empty
+                } else {
+                    SessionLogExporter.copyToShareCache(
+                        cacheDir = cacheDir,
+                        currentLog = current,
+                        rotatedLog = rotated
+                    )?.let(SessionLogExportResult::Ready)
+                        ?: SessionLogExportResult.Failed
+                }
             }
             _sessionLogExport.value = result
         }

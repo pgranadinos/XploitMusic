@@ -97,6 +97,9 @@ class PlaybackLogManager @Inject constructor(
     /** Ruta de solo lectura del log rotado, para exportarlo junto al actual. */
     fun rotatedLogFile(): File = rotatedLogFile
 
+    suspend fun <T> withLogSnapshot(block: (current: File, rotated: File) -> T): T =
+        withContext(singleThreadDispatcher) { block(logFile, rotatedLogFile) }
+
     fun logSessionHeader(
         versionName: String,
         versionCode: Int,
