@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -76,9 +77,12 @@ import kotlin.math.abs
 fun PlayerScreen(
     onBackClick: () -> Unit,
     onEmptySession: () -> Unit = onBackClick,
-    viewModel: PlayerViewModel = hiltViewModel()
+    viewModel: PlayerViewModel = hiltViewModel(),
+    sleepTimerViewModel: SleepTimerViewModel = hiltViewModel()
 ) {
     val currentSong by viewModel.currentSong.collectAsState()
+    val sleepTimerActive by sleepTimerViewModel.isActive.collectAsState()
+    val sleepTimerRemainingMs by sleepTimerViewModel.remainingMs.collectAsState()
     val sessionChecked by viewModel.sessionChecked.collectAsState()
     val downloadState by viewModel.downloadState.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
@@ -110,6 +114,7 @@ fun PlayerScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
     val playlists by viewModel.playlistsWithSongs.collectAsState()
 
     // Dynamic palette colors from album art
@@ -294,7 +299,10 @@ fun PlayerScreen(
                                     notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                                 }
                             },
-                            onShareClick = onShareCurrent
+                            onShareClick = onShareCurrent,
+                            sleepTimerActive = sleepTimerActive,
+                            sleepTimerRemainingMs = sleepTimerRemainingMs,
+                            onSleepClick = { showSleepTimerSheet = true }
                         )
                     }
                 } else {
@@ -341,7 +349,10 @@ fun PlayerScreen(
                                 notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                             }
                         },
-                        onShareClick = onShareCurrent
+                        onShareClick = onShareCurrent,
+                        sleepTimerActive = sleepTimerActive,
+                        sleepTimerRemainingMs = sleepTimerRemainingMs,
+                        onSleepClick = { showSleepTimerSheet = true }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }
@@ -439,6 +450,85 @@ fun PlayerScreen(
             }
         }
     }
+
+    if (showSleepTimerSheet) {
+        SleepTimerSheet(
+            isActive = sleepTimerActive,
+            remainingMs = sleepTimerRemainingMs,
+            onArm = { minutes ->
+                sleepTimerViewModel.arm(minutes)
+                showSleepTimerSheet = false
+            },
+            onCancel = {
+                sleepTimerViewModel.cancel()
+                showSleepTimerSheet = false
+            },
+            onDismiss = { showSleepTimerSheet = false }
+        )
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun SleepTimerSheet(
+    isActive: Boolean,
+    remainingMs: Long,
+    onArm: (Int) -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp)
+        ) {
+            Text(
+                text = "Temporizador de sueño",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (isActive) {
+                    "Se pausará en ${formatSleepTimerRemaining(remainingMs)}"
+                } else {
+                    "Elige cuándo pausar la reproducción"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(5, 10, 15, 30, 45, 60).forEach { minutes ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onArm(minutes) },
+                        label = { Text("$minutes min") }
+                    )
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Desactivar")
+            }
+        }
+    }
+}
+
+private fun formatSleepTimerRemaining(ms: Long): String {
+    val roundedUpMs = ((ms.coerceAtLeast(0L) + 999L) / 1_000L) * 1_000L
+    return formatTime(roundedUpMs)
 }
 
 @Composable
@@ -670,6 +760,9 @@ private fun PlayerDetails(
     onFavoriteClick: () -> Unit,
     onDownloadClick: () -> Unit,
     onShareClick: () -> Unit,
+    sleepTimerActive: Boolean,
+    sleepTimerRemainingMs: Long,
+    onSleepClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -812,6 +905,12 @@ private fun PlayerDetails(
                     icon = Icons.AutoMirrored.Filled.PlaylistAdd,
                     label = "Añadir",
                     onClick = onPlaylistClick
+                )
+                PlayerUtilityButton(
+                    icon = Icons.Default.Bedtime,
+                    label = if (sleepTimerActive) formatSleepTimerRemaining(sleepTimerRemainingMs) else "Dormir",
+                    selected = sleepTimerActive,
+                    onClick = onSleepClick
                 )
                 Column(
                     modifier = Modifier.weight(1f),
